@@ -36,13 +36,20 @@ def main():
     priser = e.hent_priser(True)
     ekstra = e.hent_ekstra_vejr(True)
     df = vejr.join(priser.rename("pris"), how="outer")
-    nabo = e.hent_nabopriser(True)
-    print("Nabopriser:", None if nabo is None else {c: int(nabo[c].notna().sum()) for c in nabo.columns})
+    nabo = None
+    gas = e.hent_gaspris(True)
+    if gas is not None:
+        print("Gaspris TTF: ", len(gas), "dage,", gas.index.min().date(), "til", gas.index.max().date(), "| seneste", round(float(gas.iloc[-1]), 1),
+              "EUR/MWh | for et år siden", round(float(gas.iloc[-365]), 1) if len(gas) > 365 else None)
+        dp = df["pris"].resample("D").mean()
+        gd = gas.copy(); gd.index = gd.index - pd.Timedelta(days=1)
+        print("Korrelation mellem dagspris og TTF (samme dag):", round(float(pd.concat([dp, gd], axis=1).dropna().corr().iloc[0, 1]), 2))
     sidste = df["pris"].dropna().index.max()
     print("Data til", sidste, f"({time.time() - t0:.0f} s)", "ekstra vejr:", None if ekstra is None else list(ekstra.columns))
 
-    varianter = [("F vejr over døgn og flere døgn", True, e.HALVERING_DAGE, False),
-                 ("H som F + priser i DE, SE4 og NO2", True, e.HALVERING_DAGE, True)]
+    varianter = [("F nu (version 1.7)", True, e.HALVERING_DAGE, False)]
+    if gas is not None:
+        varianter.append(("I som F + gaspris (TTF)", True, e.HALVERING_DAGE, True))
     resultat = {}
     diag_x = {}
     for navn, udv, halv, nb in varianter:
@@ -51,7 +58,7 @@ def main():
             slut = sidste - pd.Timedelta(days=DAGE * f)
             d = df[df.index <= slut + pd.Timedelta(hours=1)].copy()
             d.loc[d.index > slut, "pris"] = np.nan
-            d2, Xs = e.lav_features2(d, ekstra, udvidet=udv, nabo=nabo if nb else None)
+            d2, Xs = e.lav_features2(d, ekstra, udvidet=udv, gas=gas if nb else None)
             r = e.koer_backtest2(d2, Xs, DAGE, halv, True)
             niv, form = maal_dag(r)
             rs.append({"mae": r["kal"]["mae"], "bias": r["kal"]["bias"], "dk": r["kal"]["daekning"], "over": r["kal"]["over"],

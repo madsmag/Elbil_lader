@@ -152,6 +152,31 @@ def hent_vejr(refresh):
     return v
 
 
+def hent_gaspris(refresh):
+    """Dagsslutkurs for TTF-gas (EUR/MWh) fra Yahoo Finance, indekseret fra det døgn, hvor prisen er kendt
+    (næste dag kl. 00 UTC, så den aldrig bruges før den er kendt). Uofficiel kilde. Returnerer None ved fejl."""
+    fil = CACHE / "gas_ttf.csv"
+    if frisk(fil, refresh, 6):
+        g = pd.read_csv(fil, index_col=0, parse_dates=True)["ttf"]
+        g.index = pd.to_datetime(g.index, utc=True)
+        return g
+    try:
+        r = requests.get("https://query1.finance.yahoo.com/v8/finance/chart/TTF=F",
+                         params={"range": "3y", "interval": "1d"}, headers={"User-Agent": "Mozilla/5.0"}, timeout=60)
+        r.raise_for_status()
+        res = r.json()["chart"]["result"][0]
+        g = pd.Series(res["indicators"]["quote"][0]["close"],
+                      index=pd.to_datetime(res["timestamp"], unit="s", utc=True).normalize() + pd.Timedelta(days=1)).dropna()
+        g = g[~g.index.duplicated(keep="last")].rename("ttf")
+        if len(g) < 100:
+            raise ValueError(f"kun {len(g)} datapunkter")
+    except Exception as ex:
+        print(f"Advarsel: gaspris kunne ikke hentes ({type(ex).__name__}: {ex}). Modellen kører uden.")
+        return None
+    g.to_csv(fil)
+    return g
+
+
 NABOER = ("DE", "SE4", "NO2")
 
 
@@ -752,7 +777,7 @@ def vejr_afledt(base):
     return pd.DataFrame(ny, index=base.index)
 
 
-def lav_features2(df, ekstra=None, udvidet=True, nabo=None):
+def lav_features2(df, ekstra=None, udvidet=True, nabo=None, gas=None):
     """Én række pr. (time, j). df: UTC-indeks med pris (NaN i fremtiden), temp, vind, sol."""
     df, X0 = lav_features(df)
     base = X0.drop(columns=[c for c in X0.columns if c.startswith("pris_")])
@@ -773,6 +798,11 @@ def lav_features2(df, ekstra=None, udvidet=True, nabo=None):
         for n in nabo.columns:
             pn = nabo[n].reindex(full)
             naboer[n] = (pn.rolling(24, min_periods=12).mean(), pn.rolling(168, min_periods=48).mean(), pn)
+    gh = None
+    if gas is not None:
+        full = pd.date_range(base.index.min(), base.index.max(), freq="h")
+        gh = gas.reindex(gas.index.union(full)).ffill().reindex(full)
+        gtrend = (gh.rolling(168, min_periods=24).mean(), gh.rolling(720, min_periods=100).mean())
     dele = []
     for j in JS:
         o = (lokal.normalize() - pd.DateOffset(days=j - 1)).tz_convert("UTC")   # første time, der ikke var kendt
@@ -784,6 +814,11 @@ def lav_features2(df, ekstra=None, udvidet=True, nabo=None):
         Xj["std168"] = sd.reindex(sidste).to_numpy()
         Xj["sidste_dag_time"] = p.reindex(o - pd.Timedelta(hours=24) + pd.to_timedelta(timer, unit="h")).to_numpy()
         Xj["lag168"] = p.shift(168).to_numpy()
+        if gh is not None:
+            Xj["ttf"] = gh.reindex(sidste).to_numpy()
+            Xj["ttf_7d"] = gtrend[0].reindex(sidste).to_numpy()
+            Xj["ttf_30d"] = gtrend[1].reindex(sidste).to_numpy()
+            Xj["ttf_foer_pris"] = Xj["ttf"] - Xj["ttf_30d"]
         for n, (m24, m168, pn) in naboer.items():
             Xj[f"{n}_niv24"] = m24.reindex(sidste).to_numpy()
             Xj[f"{n}_niv168"] = m168.reindex(sidste).to_numpy()
