@@ -46,7 +46,7 @@ def basis(df):
     return X.drop(columns=[c for c in X.columns if c.startswith("pris_")])
 
 
-def stakket(df, med_helligdag):
+def stakket(df, med_helligdag, ekstra=None):
     """Én række pr. (time, j). Prishistorik slutter ved udgangen af dag (mål-dag minus j)."""
     df = df.reindex(pd.date_range(df.index.min(), df.index.max(), freq="h"))
     p = df["pris"]
@@ -54,6 +54,9 @@ def stakket(df, med_helligdag):
     lokal = base.index.tz_convert(TZ)
     if med_helligdag:
         base["helligdag"] = helligdag(lokal)
+    if ekstra is not None:
+        for c in ekstra.columns:
+            base[c] = ekstra[c].reindex(base.index).to_numpy()
     M = {w: p.rolling(w, min_periods=max(6, w // 4)).mean() for w in (24, 72, 168, 336, 720)}
     sd = p.rolling(168, min_periods=48).std()
     timer = lokal.hour.to_numpy()
@@ -114,6 +117,104 @@ def evaluer(navn, X, y_pris, j, tid, niveau_kol, resid, hurtig, cuts, halvering=
     return r
 
 
+
+EKSTRA_PUNKTER = {"anholt": (56.6, 11.2), "hornsrev": (55.5, 7.9), "kriegers": (55.0, 12.9), "de_nord": (54.0, 9.0),
+                  "de_balt": (54.2, 12.1), "de_midt": (51.5, 10.0), "se_syd": (56.2, 13.5)}
+
+
+def hent_ekstra_vejr():
+    """Vind (100 m) og sol ved havvindmølleparker, Nordtyskland og Sydsverige. Priserne følger også disse områder."""
+    idag = pd.Timestamp.now(tz="UTC").normalize()
+    start = (idag - pd.Timedelta(days=e.HISTORIK_DAGE)).strftime("%Y-%m-%d")
+    slut = (idag - pd.Timedelta(days=7)).strftime("%Y-%m-%d")
+    kol = {}
+    for navn, (lat, lon) in EKSTRA_PUNKTER.items():
+        basis_p = {"latitude": lat, "longitude": lon, "hourly": "wind_speed_100m,shortwave_radiation",
+                   "timezone": "UTC", "wind_speed_unit": "ms"}
+        a = e.hent_med_genforsoeg("https://archive-api.open-meteo.com/v1/archive",
+                                  {**basis_p, "start_date": start, "end_date": slut}, timeout=120, kilde="Open-Meteo")
+        f = e.hent_med_genforsoeg("https://api.open-meteo.com/v1/forecast",
+                                  {**basis_p, "past_days": 10, "forecast_days": 7}, timeout=120, kilde="Open-Meteo")
+        dfs = []
+        for r in (a, f):
+            d = pd.DataFrame(r.json()["hourly"])
+            d["time"] = pd.to_datetime(d["time"], utc=True)
+            dfs.append(d.set_index("time"))
+        d = dfs[0].combine_first(dfs[1])
+        kol["w_" + navn] = d["wind_speed_100m"]
+        kol["s_" + navn] = d["shortwave_radiation"]
+    v = pd.DataFrame(kol).sort_index()
+    ud = pd.DataFrame(index=v.index)
+    ud["w_hav"] = v[["w_anholt", "w_hornsrev", "w_kriegers"]].mean(axis=1)
+    ud["w_de"] = v[["w_de_nord", "w_de_balt", "w_de_midt"]].mean(axis=1)
+    ud["w_se"] = v["w_se_syd"]
+    ud["s_de"] = v["s_de_midt"]
+    ud["w_hav_24t"] = ud["w_hav"].rolling(24, min_periods=12).mean()
+    ud["w_de_24t"] = ud["w_de"].rolling(24, min_periods=12).mean()
+    return ud
+
+
+def koer(X, y_pris, tid, niveau_kol, resid, cuts, halvering=e.HALVERING_DAGE):
+    """Træner pr. testperiode (som i appen: først en model til at måle bias på de 30 dage før, så den endelige).
+    Returnerer pr. periode: rå forudsigelse, bias målt på de forudgående 30 dage (pr. j), og masker."""
+    ud = []
+    jj = X["j"].to_numpy() if "j" in X else np.zeros(len(X), dtype=int)
+    lvl = X[niveau_kol].to_numpy() if resid else np.zeros(len(X))
+    for cut in cuts:
+        slut = cut + pd.Timedelta(days=DAGE_TEST)
+        calstart = cut - pd.Timedelta(days=e.KALIBRERING_DAGE)
+        ok = ~np.isnan(y_pris)
+        if resid:
+            ok &= ~np.isnan(lvl)
+        res = {}
+        for navn, (a, b) in (("kal", (None, calstart)), ("slut", (None, cut))):
+            tr = (tid < b) & ok
+            m = traen_median(X[tr], y_pris[tr] - lvl[tr], e.vaegte(pd.DatetimeIndex(tid[tr]), halvering))
+            res[navn] = m
+        te = (tid >= cut) & (tid < slut) & ~np.isnan(y_pris)
+        cal = (tid >= calstart) & (tid < cut) & ok
+        tillaeg = lambda p, mask: p + (np.where(np.isnan(lvl[mask]), np.nanmean(lvl[mask]), lvl[mask]) if resid else 0)
+        p_te = tillaeg(res["slut"].predict(X[te]), te)
+        p_cal = tillaeg(res["kal"].predict(X[cal]), cal)
+        bias = {int(k): float(np.median(y_pris[cal][jj[cal] == k] - p_cal[jj[cal] == k])) for k in sorted(set(jj))}
+        ud.append({"te": te, "p": p_te, "bias": bias})
+    return ud
+
+
+def metrik(navn, res, y_pris, tid, jj):
+    """Samlet mål over testperioderne. Alle fejl i kr/kWh."""
+    lokal_dato = np.asarray(tid.tz_convert(TZ).date)
+    r = {"navn": navn}
+    gem = {k: [] for k in ("mae", "mae_kal", "bias_kal", "form", "niveau")}
+    for f in res:
+        te, p = f["te"], f["p"]
+        y, j, dag = y_pris[te], jj[te], lokal_dato[te]
+        pk = p + np.array([f["bias"].get(int(k), 0.0) for k in j])
+        gem["mae"].append(np.mean(np.abs(p - y)))
+        gem["mae_kal"].append(np.mean(np.abs(pk - y)))
+        gem["bias_kal"].append(np.mean(pk - y))
+        df = pd.DataFrame({"y": y, "p": pk, "j": j, "d": dag})
+        g = df.groupby(["j", "d"])
+        full = g["y"].transform("size") >= 23
+        df = df[full]
+        g = df.groupby(["j", "d"])
+        gem["form"].append(np.mean(np.abs((df["p"] - g["p"].transform("mean")) - (df["y"] - g["y"].transform("mean")))))
+        gem["niveau"].append(np.mean(np.abs(g["p"].mean() - g["y"].mean())))
+        for k in sorted(set(j)):
+            gem.setdefault(f"mae_kal_j{k}", []).append(np.mean(np.abs((pk - y)[j == k])))
+    for k, v in gem.items():
+        r[k] = float(np.mean(v))
+    return r
+
+
+def ensemble(res_liste):
+    ud = []
+    for fs in zip(*res_liste):
+        ud.append({"te": fs[0]["te"], "p": np.mean([f["p"] for f in fs], axis=0),
+                   "bias": {k: float(np.mean([f["bias"][k] for f in fs])) for k in fs[0]["bias"]}})
+    return ud
+
+
 def prob_forecasts():
     """Tjekker om Energinets vind- og solprognoser kan hentes, så vi kan bruge dem næste gang."""
     print("\n=== Probe: Energinets prognoser for vind og sol (Forecasts_Hour) ===")
@@ -143,42 +244,53 @@ def main():
     sidste = df["pris"].dropna().index.max()
     cuts = [sidste - pd.Timedelta(days=DAGE_TEST * k) for k in range(FOLDS, 0, -1)]
     print("Data til", sidste, "testperioder fra", [c.strftime("%Y-%m-%d") for c in cuts], f"({time.time() - t0:.0f} s)")
+    try:
+        ekstra = hent_ekstra_vejr()
+        print("Ekstra vejrpunkter hentet:", list(ekstra.columns), f"({time.time() - t0:.0f} s)")
+    except BaseException as ex:
+        print("Ekstra vejr kunne ikke hentes:", type(ex).__name__, ex)
+        ekstra = None
 
     ud = []
-    # A. nuværende model: lag fra mindst 96 timer, ét sæt rækker pr. time
+
+    def rapporter(r):
+        ud.append(r)
+        print(json.dumps(r, ensure_ascii=False), f"({time.time() - t0:.0f} s)", flush=True)
+
+    # A. nuværende model
     _, X0 = e.lav_features(df)
     y0 = df["pris"].reindex(X0.index).to_numpy()
-    tid0 = X0.index
-    j0 = np.zeros(len(X0), dtype=int)
-    # Ens målestok: nuværende model rammer alle j lige godt, så vi tæller den med for hvert j
-    r = evaluer("A nuværende", X0, y0, j0, tid0, None, False, False, cuts)
-    for jj in JS:
-        r[f"j{jj}"] = r.pop("j0") if jj == JS[0] else r[f"j{JS[0]}"]
-    r["gns"] = float(np.mean([r[f"j{jj}"] for jj in JS]))
-    ud.append(r)
-    print(json.dumps(r), f"({time.time() - t0:.0f} s)", flush=True)
+    res = koer(X0, y0, X0.index, None, False, cuts)
+    rapporter(metrik("A nuværende", res, y0, X0.index, np.zeros(len(X0), dtype=int)))
 
-    for med_hd in (False, True):
-        Xs, p = stakket(df, med_hd)
+    varianter = {}
+    for hd, ek in ((False, False), (True, False), (True, True)):
+        if ek and ekstra is None:
+            continue
+        Xs, p = stakket(df, hd, ekstra if ek else None)
         y = p.reindex(Xs.index).to_numpy()
         jj = Xs["j"].to_numpy()
-        tid = Xs.index
-        sfx = " + helligdage" if med_hd else ""
-        for navn, resid, hurtig in ((f"B niveau{sfx}", False, False), (f"C niveau, rest efter niveau{sfx}", True, False),
-                                    (f"D som C, afdæmpet model{sfx}", True, True)):
-            if med_hd and navn.startswith("B"):
-                continue
-            r = evaluer(navn, Xs, y, jj, tid, "niv168", resid, hurtig, cuts)
-            ud.append(r)
-            print(json.dumps(r), f"({time.time() - t0:.0f} s)", flush=True)
+        tag = " + helligdage" if hd else ""
+        tag += " + vejr i nabolandene" if ek else ""
+        for navn, resid in (("B niveau", False), ("C niveau, relativt", True)):
+            res = koer(Xs, y, Xs.index, "niv168", resid, cuts)
+            varianter[navn + tag] = res
+            rapporter(metrik(navn + tag, res, y, Xs.index, jj))
+    # E. gennemsnit af B og C med alle ekstra features
+    nøgler = list(varianter)
+    b = [k for k in nøgler if k.startswith("B ")][-1]
+    c = [k for k in nøgler if k.startswith("C ")][-1]
+    rapporter(metrik("E gennemsnit af (" + b + ") og (" + c + ")", ensemble([varianter[b], varianter[c]]), y, Xs.index, jj))
 
-    print("\n=== Resultat: fejl (MAE, kr/kWh) i gennemsnit over testperioderne, lavere er bedre ===")
-    print(f"{'Variant':<44}{'dag 2':>8}{'dag 3':>8}{'dag 4':>8}{'gns':>8}{'bias':>8}{'uden bias':>11}")
-    for r in sorted(ud, key=lambda x: x["gns"]):
-        print(f"{r['navn']:<44}{r['j1']:>8.3f}{r['j2']:>8.3f}{r['j3']:>8.3f}{r['gns']:>8.3f}{r['bias']:>+8.3f}{r['mae_uden_bias']:>11.3f}")
-    print("Bias pr. testperiode (ældst til nyest):")
+    print("\n=== Resultat (kr/kWh, lavere er bedre). Kalibreret = bias rettet efter de 30 dage før, som i appen ===")
+    print(f"{'Variant':<70}{'MAE':>7}{'kal.':>7}{'bias':>8}{'form':>7}{'niveau':>8}")
+    for r in sorted(ud, key=lambda x: x["mae_kal"]):
+        print(f"{r['navn']:<70}{r['mae']:>7.3f}{r['mae_kal']:>7.3f}{r['bias_kal']:>+8.3f}{r['form']:>7.3f}{r['niveau']:>8.3f}")
+    print("form = fejl i døgnets forløb (hvilke timer er billigst), niveau = fejl i døgnets gennemsnit")
+    print("Kalibreret MAE pr. dag efter kendte priser (dag 2 / 3 / 4):")
     for r in ud:
-        print(f"  {r['navn']:<44}{r['bias_pr_periode']}")
+        if "mae_kal_j1" in r:
+            print(f"  {r['navn']:<70}{r['mae_kal_j1']:.3f} / {r['mae_kal_j2']:.3f} / {r['mae_kal_j3']:.3f}")
     prob_forecasts()
     print(f"\nTid: {time.time() - t0:.0f} s")
 
