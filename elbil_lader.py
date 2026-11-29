@@ -151,6 +151,56 @@ def hent_vejr(refresh):
     return v
 
 
+EKSTRA_PUNKTER = {"anholt": (56.6, 11.2), "hornsrev": (55.5, 7.9), "kriegers": (55.0, 12.9), "de_nord": (54.0, 9.0),
+                  "de_balt": (54.2, 12.1), "de_midt": (51.5, 10.0), "se_syd": (56.2, 13.5)}
+
+
+def hent_ekstra_vejr(refresh):
+    """Vind (100 m) og sol ved havvindmølleparker, i Nordtyskland og Sydsverige. Priserne i Danmark følger
+    også vejret i nabolandene. Returnerer None, hvis det ikke kan hentes (modellen kører så uden)."""
+    fil = CACHE / "vejr_ekstra.csv"
+    if frisk(fil, refresh, 3):
+        v = pd.read_csv(fil, index_col=0, parse_dates=True)
+        v.index = pd.to_datetime(v.index, utc=True)
+        return v
+    try:
+        idag = pd.Timestamp.now(tz="UTC").normalize()
+        start = (idag - pd.Timedelta(days=HISTORIK_DAGE)).strftime("%Y-%m-%d")
+        arkiv_slut = (idag - pd.Timedelta(days=7)).strftime("%Y-%m-%d")
+        kol = {}
+        for navn, (lat, lon) in EKSTRA_PUNKTER.items():
+            basis = {"latitude": lat, "longitude": lon, "hourly": "wind_speed_100m,shortwave_radiation",
+                     "timezone": "UTC", "wind_speed_unit": "ms"}
+            a = hent_med_genforsoeg("https://archive-api.open-meteo.com/v1/archive",
+                                    {**basis, "start_date": start, "end_date": arkiv_slut}, timeout=120, kilde="Open-Meteo")
+            p = hent_med_genforsoeg("https://api.open-meteo.com/v1/forecast",
+                                    {**basis, "past_days": 10, "forecast_days": 7}, timeout=120, kilde="Open-Meteo")
+            dfs = []
+            for r in (a, p):
+                d = pd.DataFrame(r.json()["hourly"])
+                d["time"] = pd.to_datetime(d["time"], utc=True)
+                dfs.append(d.set_index("time"))
+            d = dfs[0].combine_first(dfs[1])
+            kol["w_" + navn] = d["wind_speed_100m"]
+            kol["s_" + navn] = d["shortwave_radiation"]
+    except BaseException as ex:      # SystemExit fra hent_med_genforsoeg må ikke stoppe hele kørslen
+        if isinstance(ex, KeyboardInterrupt):
+            raise
+        print(f"Advarsel: vejr fra nabolandene kunne ikke hentes ({type(ex).__name__}). Modellen kører uden.")
+        return None
+    v = pd.DataFrame(kol).sort_index()
+    ud = pd.DataFrame(index=v.index)
+    ud["w_hav"] = v[["w_anholt", "w_hornsrev", "w_kriegers"]].mean(axis=1)
+    ud["w_de"] = v[["w_de_nord", "w_de_balt", "w_de_midt"]].mean(axis=1)
+    ud["w_se"] = v["w_se_syd"]
+    ud["s_de"] = v["s_de_midt"]
+    ud["w_hav_24t"] = ud["w_hav"].rolling(24, min_periods=12).mean()
+    ud["w_de_24t"] = ud["w_de"].rolling(24, min_periods=12).mean()
+    ud.to_csv(fil)
+    return ud
+
+
+
 # ----------------------------------------------------------------------------
 # TARIFFER: netselskab, Energinet og elafgift fra Energi Data Service (DatahubPricelist)
 # ----------------------------------------------------------------------------
@@ -623,53 +673,208 @@ def afrund(arr, nd=4):
     return [None if pd.isna(v) else round(float(v), nd) for v in arr]
 
 
-def byg_prognose(df, X, halvering, kalibrer, start, timer):
+# ----------------------------------------------------------------------------
+# MODEL 2 (bruges af appen): forudsigelse pr. antal dage efter de kendte priser
+# ----------------------------------------------------------------------------
+# Hver time forudsiges med information, der var kendt ved udgangen af sidste kendte dag, og modellen får at vide
+# hvor mange dage (j) der er mellem dem. Det giver bedre niveau (prisniveau de seneste uger), vejret i nabolandene
+# og helligdage. To modeller (pris, og pris relativt til niveauet) midles.
+JS = (1, 2, 3, 4)
+
+
+def helligdag(lokal):
+    """0 = almindelig dag, 1 = helligdag, 0.5 = halv helligdag (juleaften, nytårsaften, grundlovsdag)."""
+    from dateutil.easter import easter
+    dato = pd.Series(lokal.normalize().tz_localize(None), index=range(len(lokal)))
+    ud = np.zeros(len(lokal))
+    for aar in sorted(set(dato.dt.year)):
+        p = pd.Timestamp(easter(aar))
+        dage = [pd.Timestamp(aar, 1, 1), pd.Timestamp(aar, 12, 25), pd.Timestamp(aar, 12, 26)]
+        dage += [p + pd.Timedelta(days=d) for d in (-3, -2, 0, 1, 39, 49, 50)]
+        if aar <= 2023:
+            dage.append(p + pd.Timedelta(days=26))      # Store Bededag
+        for d in dage:
+            ud[(dato == d).to_numpy()] = 1.0
+        for d in (pd.Timestamp(aar, 12, 24), pd.Timestamp(aar, 12, 31), pd.Timestamp(aar, 6, 5)):
+            m = (dato == d).to_numpy()
+            ud[m] = np.maximum(ud[m], 0.5)
+    return ud
+
+
+def lav_features2(df, ekstra=None):
+    """Én række pr. (time, j). df: UTC-indeks med pris (NaN i fremtiden), temp, vind, sol."""
+    df, X0 = lav_features(df)
+    base = X0.drop(columns=[c for c in X0.columns if c.startswith("pris_")])
+    lokal = base.index.tz_convert(TZ)
+    base["helligdag"] = helligdag(lokal)
+    if ekstra is not None:
+        for c in ekstra.columns:
+            base[c] = ekstra[c].reindex(base.index).to_numpy()
+    p = df["pris"]
+    M = {w: p.rolling(w, min_periods=max(6, w // 4)).mean() for w in (24, 72, 168, 336, 720)}
+    sd = p.rolling(168, min_periods=48).std()
+    timer = lokal.hour.to_numpy()
+    dele = []
+    for j in JS:
+        o = (lokal.normalize() - pd.DateOffset(days=j - 1)).tz_convert("UTC")   # første time, der ikke var kendt
+        sidste = o - pd.Timedelta(hours=1)
+        Xj = base.copy()
+        Xj["j"] = j
+        for w, v in M.items():
+            Xj[f"niv{w}"] = v.reindex(sidste).to_numpy()
+        Xj["std168"] = sd.reindex(sidste).to_numpy()
+        Xj["sidste_dag_time"] = p.reindex(o - pd.Timedelta(hours=24) + pd.to_timedelta(timer, unit="h")).to_numpy()
+        Xj["lag168"] = p.shift(168).to_numpy()
+        dele.append(Xj)
+    return df, pd.concat(dele)
+
+
+def traen2(X, y, vaegt=None):
+    """Model B: pris. Model C: pris minus prisniveauet de seneste 7 dage."""
+    lvl = X["niv168"].to_numpy()
+    ok = ~np.isnan(lvl)
+    return {"B": traen(X, y, vaegt),
+            "C": traen(X[ok], y[ok] - lvl[ok], None if vaegt is None else vaegt[ok])}
+
+
+def forudsig2(m, X):
+    def raa(modeller):
+        return np.column_stack([modeller[n].predict(X) for n in ("lav", "median", "hoej")])
+    pB = raa(m["B"])
+    lvl = X["niv168"].to_numpy()
+    pC = raa(m["C"]) + lvl[:, None]
+    pC = np.where(np.isnan(lvl)[:, None], pB, pC)
+    P = np.sort((pB + pC) / 2, axis=1)
+    return pd.DataFrame(P, index=X.index, columns=["lav", "median", "hoej"])
+
+
+def kalibrering2(m, Xcal, ycal):
+    """Bias og intervalkorrektion pr. j, målt på nyere data modellen ikke er trænet på."""
+    ycal = np.asarray(ycal, dtype=float)
+    p = forudsig2(m, Xcal)
+    jj = Xcal["j"].to_numpy()
+    ud = {}
+    for j in sorted(set(jj)):
+        mk = jj == j
+        pj, yj = p[mk], ycal[mk]
+        bias = float(np.median(yj - pj["median"].to_numpy()))
+        pj = pj + bias
+        niveau = min(1.0, 0.8 * (1 + 1 / len(yj)))
+        ud[int(j)] = {"bias": bias,
+                      "q_lav": float(np.quantile(pj["lav"].to_numpy() - yj, niveau)),
+                      "q_hoej": float(np.quantile(yj - pj["hoej"].to_numpy(), niveau))}
+    return ud
+
+
+def anvend_kalibrering2(p, jj, k):
+    out = p.copy()
+    bias = np.array([k.get(int(j), k[max(k)])["bias"] for j in jj])
+    ql = np.array([k.get(int(j), k[max(k)])["q_lav"] for j in jj])
+    qh = np.array([k.get(int(j), k[max(k)])["q_hoej"] for j in jj])
+    out["median"] = p["median"].to_numpy() + bias
+    out["lav"] = np.minimum(p["lav"].to_numpy() + bias - ql, out["median"])
+    out["hoej"] = np.maximum(p["hoej"].to_numpy() + bias + qh, out["median"])
+    return out
+
+
+def byg_prognose(df, Xs, halvering, kalibrer, start, timer):
     """Prognose pr. time fra `start` (UTC). Kendte priser erstatter prognosen."""
-    y = df["pris"]
-    kendt_y = y.notna()
+    y = df["pris"].reindex(Xs.index).to_numpy()
+    tid = Xs.index
+    kendt = ~np.isnan(y)
+    sidste = df["pris"].dropna().index.max()
     korr = None
     if kalibrer:
-        calstart = y.dropna().index.max() - pd.Timedelta(days=KALIBRERING_DAGE)
-        tr1 = kendt_y & (X.index < calstart)
-        cal = kendt_y & (X.index >= calstart)
-        m1 = traen(X[tr1], y[tr1], vaegte(X.index[tr1.to_numpy()], halvering))
-        korr = kalibrering(m1, X[cal], y[cal])
-    modeller = traen(X[kendt_y], y[kendt_y], vaegte(X.index[kendt_y.to_numpy()], halvering))
+        calstart = sidste - pd.Timedelta(days=KALIBRERING_DAGE)
+        tr1, cal = kendt & (tid < calstart), kendt & (tid >= calstart)
+        m1 = traen2(Xs[tr1], y[tr1], vaegte(tid[tr1], halvering))
+        korr = kalibrering2(m1, Xs[cal], y[cal])
+    modeller = traen2(Xs[kendt], y[kendt], vaegte(tid[kendt], halvering))
     idx = pd.date_range(start, periods=timer, freq="h")
-    Xf = X.reindex(idx)
-    pred = forudsig(modeller, Xf)
+    # j = antal dage efter sidste kendte dag
+    dage = (idx.tz_convert(TZ).normalize() - sidste.tz_convert(TZ).normalize()) / pd.Timedelta(days=1)
+    jl = np.clip(np.round(np.asarray(dage, dtype=float)).astype(int), 1, max(JS))
+    dele = [Xs[Xs["j"] == jv].reindex(idx[jl == jv]) for jv in sorted(set(jl))]
+    Xf = pd.concat(dele).reindex(idx)
+    pred = forudsig2(modeller, Xf)
     if korr:
-        pred = anvend_kalibrering(pred, korr)
-    kendt = y.reindex(idx)
-    er = kendt.notna()
+        pred = anvend_kalibrering2(pred, jl, korr)
+    er = df["pris"].reindex(idx).notna()
     for k in ("lav", "median", "hoej"):
-        pred.loc[er, k] = kendt[er]
+        pred.loc[er, k] = df["pris"].reindex(idx)[er]
     pred["kendt"] = er.astype(int)
-    return pred, korr, y
+    return pred, korr, df["pris"]
 
 
-def backtest_data(df, X, halvering, kalibrer, dage=60):
+def koer_backtest2(df, Xs, dage, halvering, kalibrer):
+    """Som koer_backtest, men for model 2. Tester dag 2-4 efter kendte priser (j = 1-3)."""
+    y = df["pris"].reindex(Xs.index).to_numpy()
+    tid, jj = Xs.index, Xs["j"].to_numpy()
+    kendt = ~np.isnan(y)
+    cut = df["pris"].dropna().index.max() - pd.Timedelta(days=dage)
+    calstart = cut - pd.Timedelta(days=KALIBRERING_DAGE)
+    tr, cal = kendt & (tid < calstart), kendt & (tid >= calstart) & (tid < cut)
+    te = kendt & (tid >= cut) & (jj <= 3)
+    k = None
+    if kalibrer:
+        m1 = traen2(Xs[tr], y[tr], vaegte(tid[tr], halvering))
+        k = kalibrering2(m1, Xs[cal], y[cal])
+    ald = tr | cal
+    m2 = traen2(Xs[ald], y[ald], vaegte(tid[ald], halvering))
+    raa = forudsig2(m2, Xs[te])
+    kal = anvend_kalibrering2(raa, jj[te], k) if k else None
+    yt = y[te]
+    base = Xs["lag168"].to_numpy()[te]
+    ok = ~np.isnan(base)
+    p = kal if k else raa
+    return {"raa": maal(raa, yt), "kal": maal(kal, yt) if k else None,
+            "mae_base": float(np.mean(np.abs(base[ok] - yt[ok]))), "korr": k, "kal_p": p, "yt": yt,
+            "j": jj[te], "tid": tid[te],
+            "mae_j": {int(j): float(np.mean(np.abs(p["median"].to_numpy()[jj[te] == j] - yt[jj[te] == j])))
+                      for j in sorted(set(jj[te]))}}
+
+
+def backtest2(df, Xs, dage=60, halvering=HALVERING_DAGE, kalibrer=True):
+    r = koer_backtest2(df, Xs, dage, halvering, kalibrer)
+
+    def linje(navn, m):
+        print(f"  {navn:<16} MAE {m['mae']:.3f} | bias {m['bias']:+.3f} | "
+              f"dækning {m['daekning']:.0%} | pris under interval {m['under']:.0%}, over {m['over']:.0%}")
+
+    print(f"\nBacktest, model 2 (sidste {dage} dage, datavægt-halvering {halvering} dage, dag 2-4 efter kendte priser):")
+    print(f"  MAE baseline:    {r['mae_base']:.3f} kr/kWh (samme time sidste uge)")
+    linje("Uden kalibrering", r["raa"])
+    if r["kal"]:
+        linje("Kalibreret", r["kal"])
+        print("  Fejl pr. dag efter kendte priser: " + ", ".join(f"dag {j + 1}: {v:.3f}" for j, v in r["mae_j"].items()))
+    print("  Ideel dækning er ca. 60 %, og 'under' og 'over' bør hver ligge omkring 20 %.")
+
+
+def backtest_data(df, Xs, halvering, kalibrer, dage=60):
     """Backtest som data til webappen: målinger, dækning pr. uge og faktisk mod forudsagt pris."""
-    r = koer_backtest(df, X, dage, halvering, kalibrer)
-    p, yt = r["kal_p"], r["yt"]
+    r = koer_backtest2(df, Xs, dage, halvering, kalibrer)
     rd = lambda v, n=4: None if v is None or not np.isfinite(v) else round(float(v), n)
-    sam = pd.DataFrame({"faktisk": yt, "median": p["median"], "lav": p["lav"], "hoej": p["hoej"]}).dropna()
+    p, yt, jj = r["kal_p"], r["yt"], r["j"]
+    mk = jj == 2          # kurverne viser dag 3 efter kendte priser (midt i intervallet), én række pr. time
+    sam = pd.DataFrame({"faktisk": yt[mk], "median": p["median"].to_numpy()[mk], "lav": p["lav"].to_numpy()[mk],
+                        "hoej": p["hoej"].to_numpy()[mk]}, index=r["tid"][mk]).dropna()
     lokal = sam.copy()
     lokal.index = lokal.index.tz_convert(TZ)
     dag = lokal.resample("D").mean().dropna()
-    inde = ((sam["faktisk"] >= sam["lav"]) & (sam["faktisk"] <= sam["hoej"])).astype(float)
+    inde = pd.Series(((p["lav"].to_numpy() <= yt) & (yt <= p["hoej"].to_numpy())).astype(float), index=r["tid"])
     inde.index = inde.index.tz_convert(TZ)
     uge = inde.resample("W-MON", label="left", closed="left").agg(["mean", "count"])
-    uge = uge[uge["count"] >= 24]
+    uge = uge[uge["count"] >= 72]
     sidste = sam.iloc[-168:]
     k = r["korr"]
     return {
-        "dage": dage, "halvering": halvering, "kalibreret": bool(kalibrer),
+        "model": 2, "dage": dage, "halvering": halvering, "kalibreret": bool(kalibrer),
         "fra": sam.index[0].strftime("%Y-%m-%dT%H:%M:%SZ"), "til": sam.index[-1].strftime("%Y-%m-%dT%H:%M:%SZ"),
         "timer": int(len(sam)), "mae_base": rd(r["mae_base"]),
         "uden": {a: rd(b) for a, b in r["raa"].items()},
         "med": {a: rd(b) for a, b in r["kal"].items()} if r["kal"] else None,
-        "korrektion": {a: rd(b) for a, b in k.items()} if k else None,
+        "pr_dag": {str(j + 1): rd(v) for j, v in r["mae_j"].items()},
+        "korrektion": {str(j + 1): {a: rd(b) for a, b in v.items()} for j, v in k.items() if j <= 3} if k else None,
         "uger": [{"fra": i.strftime("%Y-%m-%d"), "daekning": rd(v["mean"])} for i, v in uge.iterrows()],
         "dagligt": {"fra": dag.index[0].strftime("%Y-%m-%d"),
                     **{c: afrund(dag[c]) for c in ("faktisk", "median", "lav", "hoej")}},
@@ -689,15 +894,16 @@ def eksport(mappe, refresh, halvering, kalibrer):
     fra = start.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     vejr = hent_vejr(refresh)
+    ekstra = hent_ekstra_vejr(refresh)
     omraader, tests = {}, {}
     for omr in ("DK1", "DK2"):
         OMRAADE = omr
         print(f"\n=== Prognose for {omr} ===")
         priser = hent_priser(refresh)
-        df, X = lav_features(vejr.join(priser.rename("pris"), how="outer"))
-        pred, korr, y = byg_prognose(df, X, halvering, kalibrer, start, EKSPORT_TIMER)
+        df, Xs = lav_features2(vejr.join(priser.rename("pris"), how="outer"), ekstra)
+        pred, korr, y = byg_prognose(df, Xs, halvering, kalibrer, start, EKSPORT_TIMER)
         try:
-            tests[omr] = backtest_data(df, X, halvering, kalibrer)
+            tests[omr] = backtest_data(df, Xs, halvering, kalibrer)
         except Exception as e:      # en fejl i testen må ikke stoppe prognosen
             print(f"Backtest for {omr} sprunget over: {type(e).__name__}: {e}")
         hidx = pd.date_range(start - pd.Timedelta(days=21), start - pd.Timedelta(hours=1), freq="h")
@@ -706,7 +912,7 @@ def eksport(mappe, refresh, halvering, kalibrer):
             "lav": afrund(pred["lav"]), "median": afrund(pred["median"]), "hoej": afrund(pred["hoej"]),
             "kendt": [int(v) for v in pred["kendt"]],
             "hist_fra": hidx[0].strftime("%Y-%m-%dT%H:%M:%SZ"), "hist": afrund(hist),
-            "kalibrering": {k: round(v, 4) for k, v in korr.items()} if korr else None,
+            "kalibrering": {str(j): {k: round(v, 4) for k, v in kv.items()} for j, kv in korr.items()} if korr else None,
         }
     prog = {"version": 1, "demo": False, "genereret": genereret, "fra": fra, "timer": EKSPORT_TIMER,
             "enhed": "kr/kWh, spotpris uden tariffer, afgifter og moms", "omraader": omraader}
@@ -805,8 +1011,11 @@ def main():
     kalibrer = not a.ingen_kalibrering
     if a.sammenlign:
         sammenlign(df, X, dage=a.backtest_dage)
+    if a.backtest or not a.kroner_backtest or a.behov:
+        ekstra = hent_ekstra_vejr(a.refresh)
+        df2, Xs = lav_features2(df, ekstra)
     if a.backtest:
-        backtest(df, X, dage=a.backtest_dage, halvering=a.halvering, kalibrer=kalibrer)
+        backtest2(df2, Xs, dage=a.backtest_dage, halvering=a.halvering, kalibrer=kalibrer)
     if a.kroner_backtest:
         tarif_df = hent_tariffer(a.refresh) if a.netselskab else None
         fn = ((lambda idx: lav_tillaeg(tarif_df, a.netselskab, idx, a.tarifkode, a.tillaeg))
@@ -816,25 +1025,13 @@ def main():
         if not behov:
             return
 
-    y = df["pris"]
-    kendt_y = y.notna()
-    korr = None
-    if kalibrer:
-        # Find bias og intervalkorrektion på de seneste dage (modellen er ikke trænet på dem)
-        calstart = y.dropna().index.max() - pd.Timedelta(days=KALIBRERING_DAGE)
-        tr1 = kendt_y & (X.index < calstart)
-        cal = kendt_y & (X.index >= calstart)
-        m1 = traen(X[tr1], y[tr1], vaegte(X.index[tr1.to_numpy()], a.halvering))
-        korr = kalibrering(m1, X[cal], y[cal])
-    modeller = traen(X[kendt_y], y[kendt_y], vaegte(X.index[kendt_y.to_numpy()], a.halvering))
-
+    y = df2["pris"]
     nu = pd.Timestamp.now(tz="UTC")
     start = nu.ceil("h")
-    slut = min(start + pd.Timedelta(days=HORISONT_DAGE), df.index.max())
-    fremtid = X[(X.index >= start) & (X.index <= slut)]
-    pred = forudsig(modeller, fremtid)
-    if korr:
-        pred = anvend_kalibrering(pred, korr)
+    slut = min(start + pd.Timedelta(days=HORISONT_DAGE), df2.index.max())
+    timer = int((slut - start) / pd.Timedelta(hours=1)) + 1
+    pred, korr, _ = byg_prognose(df2, Xs, a.halvering, kalibrer, start, timer)
+    pred = pred.drop(columns=["kendt"])
     pred["kilde"] = "forudsagt"
     kendt = y.reindex(pred.index)
     er_kendt = kendt.notna()

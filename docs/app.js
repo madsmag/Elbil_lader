@@ -474,10 +474,12 @@ function viewTest() {
     bandChart({ faktisk: sw.faktisk, median: sw.median, lav: sw.lav, hoej: sw.hoej }, 'Faktisk og forudsagt pris pr. time den seneste uge') +
     '<div class="axis"><span>' + esc(wd(s0)) + ' ' + F.dm.format(s0) + '</span><span>' + esc(wd(s0 + (sn - 1) * H)) + ' ' + F.dm.format(s0 + (sn - 1) * H) + '</span></div></section>' +
     '<section class="card"><h2>Dækning pr. uge</h2><div class="weeks" style="margin:0">' + weeks + '</div><p class="sub" style="margin:0">Andel af timer, hvor den rigtige pris lå i intervallet. Ca. 60 % er ideelt.</p></section>' +
+    (b.pr_dag ? '<section class="card list" style="gap:0;padding-top:12px;padding-bottom:6px"><h2 style="padding-bottom:6px">Fejl efter kendte priser</h2>' +
+      Object.keys(b.pr_dag).map((d) => '<div class="item"><div class="l"><b>Dag ' + d + '</b><span class="small">' + (d === '2' ? 'Dagen efter de kendte priser' : 'Længere frem') + '</span></div><div class="r"><span class="num">' + kk(b.pr_dag[d]) + ' kr</span></div></div>').join('') + '</section>' : '') +
     '<section class="card list" style="gap:0;padding-top:12px;padding-bottom:6px"><div class="row" style="padding-bottom:6px"><h2>Før og efter kalibrering</h2><span class="label">før · efter</span></div>' +
     row('Fejl (kr/kWh)', (v) => kk(v), u.mae, k && k.mae) + row('Bias (kr/kWh)', (v) => (v > 0 ? '+' : '') + kk(v), u.bias, k && k.bias) +
     row('Dækning', pc, u.daekning, k && k.daekning) + row('Pris under interval', pc, u.under, k && k.under) + row('Pris over interval', pc, u.over, k && k.over) + '</section>' +
-    '<p class="hint">Fejl er gennemsnittet af forskellen mellem forudsagt og faktisk pris. Bias viser, om modellen gætter for højt (+) eller for lavt (−). Under og over bør hver ligge omkring 20 %. Testen bruger faktisk vejr i stedet for vejrprognoser og er derfor lidt pænere end virkeligheden. Test kørt ' + esc(cap(F.wd.format(Date.parse(S.bt.genereret)).replace('.', '')) + ' ' + hmf(Date.parse(S.bt.genereret))) + '.</p>';
+    '<p class="hint">Fejl er gennemsnittet af forskellen mellem forudsagt og faktisk pris. Bias viser, om modellen gætter for højt (+) eller for lavt (−). Under og over bør hver ligge omkring 20 %. Testen bruger faktisk vejr i stedet for vejrprognoser og er derfor lidt pænere end virkeligheden. "Dag 2" er dagen efter de kendte priser, typisk overmorgen. Test kørt ' + esc(cap(F.wd.format(Date.parse(S.bt.genereret)).replace('.', '')) + ' ' + hmf(Date.parse(S.bt.genereret))) + '.</p>';
 }
 async function loadTest() {
   if (S.bt !== undefined) return;

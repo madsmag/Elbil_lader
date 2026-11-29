@@ -49,6 +49,7 @@ python -m http.server 8000
 
 ## Det skal du vide
 
+- **Modellen** forudsiger hver time ud fra de kendte priser, prisniveauet de seneste uger, vejret i Danmark, ved havvindmøllerne, i Nordtyskland og Sydsverige, helligdage og kalender. To modeller midles. Fejlen på dag 2-4 efter de kendte priser er ca. 25 % lavere end med den første model (målt på tre perioder à 30 dage). Forsøgene kan genkøres under Actions → *Forsøg med modellen*. `--kroner-backtest` og `--sammenlign` bruger stadig den første model.
 - **Prognosen er et skøn.** Kun priserne for i dag og i morgen er endelige. Resten er en model med et usikkerhedsinterval. Vurder selv modellen med `--backtest`.
 - **Planen tager højde for din uge.** Du angiver batteriniveau nu, forventet forbrug pr. ugedag og hvornår bilen er væk (der lades ikke da). Appen finder den billigste plan for de næste ca. 4 dage, så ture altid kan nås, og batteriet holder sig mellem reserve og ladegrænse.
 - **Besparelsen sammenlignes med Clever-metoden.** Den antager, at Clever planlægger billigste timer et døgn ad gangen. Appen tjekker, om det kan betale sig at vente til en senere nat. Besparelsen er beregnet med timepriser, ikke målt. Den læser ikke din bil eller måler.
