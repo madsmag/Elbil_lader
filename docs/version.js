@@ -1,2 +1,2 @@
 // Appens versionsnummer. Hæves ved hver udgivelse. Bruges af appen (Indstillinger) og service workeren (cache).
-self.APP_VERSION = '1.6.0';
+self.APP_VERSION = '1.7.0';

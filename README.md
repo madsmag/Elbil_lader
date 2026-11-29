@@ -63,6 +63,7 @@ Kilder: [Energi Data Service](https://www.energidataservice.dk) og [Open-Meteo](
 
 Versionsnummeret står i `docs/version.js` og øverst under Indstillinger i appen.
 
+- 1.7.0 Vejr over hele døgn og flere døgn og stille/mørke perioder som ekstra oplysning. Fejlen faldt ca. 3 %, og skævheden mod for lave priser blev halveret. Priser i Tyskland, Sverige og Norge blev testet uden gevinst.
 - 1.6.0 Kroner-test og kommandolinjen bruger model 2. Versionsnummer i appen.
 - 1.5.0 Prognosemodel 2 (niveau efter kendte priser, vejr i nabolande, helligdage, to modeller midlet).
 - 1.4.0 Test af prognosen i appen.

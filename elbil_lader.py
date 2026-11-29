@@ -752,7 +752,7 @@ def vejr_afledt(base):
     return pd.DataFrame(ny, index=base.index)
 
 
-def lav_features2(df, ekstra=None, udvidet=False, nabo=None):
+def lav_features2(df, ekstra=None, udvidet=True, nabo=None):
     """Én række pr. (time, j). df: UTC-indeks med pris (NaN i fremtiden), temp, vind, sol."""
     df, X0 = lav_features(df)
     base = X0.drop(columns=[c for c in X0.columns if c.startswith("pris_")])
