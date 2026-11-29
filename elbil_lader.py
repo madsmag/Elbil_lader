@@ -69,11 +69,11 @@ def frisk(fil, refresh, max_timer):
     return (not refresh) and fil.exists() and (time.time() - fil.stat().st_mtime) < max_timer * 3600
 
 
-def eds_hent(datasaet, kolonner, start, slut):
+def eds_hent(datasaet, kolonner, start, slut, omraade=None):
     params = {
         "start": start.strftime("%Y-%m-%dT%H:%M"),
         "end": slut.strftime("%Y-%m-%dT%H:%M"),
-        "filter": json.dumps({"PriceArea": [OMRAADE]}),
+        "filter": json.dumps({"PriceArea": [omraade or OMRAADE]}),
         "columns": ",".join(kolonner),
         "sort": f"{kolonner[0]} asc",
         "limit": 0,
@@ -82,9 +82,10 @@ def eds_hent(datasaet, kolonner, start, slut):
     return pd.DataFrame(r.json()["records"])
 
 
-def hent_priser(refresh):
+def hent_priser(refresh, omraade=None):
     """Timepriser i kr/kWh (spot, ekskl. afgifter/moms), UTC-indeks."""
-    fil = CACHE / f"priser_{OMRAADE}.csv"
+    omraade = omraade or OMRAADE
+    fil = CACHE / f"priser_{omraade}.csv"
     if frisk(fil, refresh, 3):
         s = pd.read_csv(fil, index_col=0, parse_dates=True)["pris"]
         s.index = pd.to_datetime(s.index, utc=True)
@@ -98,12 +99,12 @@ def hent_priser(refresh):
 
     if start < skift:
         try:
-            d = eds_hent("Elspotprices", ["HourUTC", "SpotPriceDKK"], start, min(slut, skift))
+            d = eds_hent("Elspotprices", ["HourUTC", "SpotPriceDKK"], start, min(slut, skift), omraade)
             dele.append(d.rename(columns={"HourUTC": "tid", "SpotPriceDKK": "pris"}))
         except Exception as e:
             print(f"Advarsel: kunne ikke hente Elspotprices ({e})")
     try:
-        d = eds_hent("DayAheadPrices", ["TimeUTC", "DayAheadPriceDKK"], max(start, skift), slut)
+        d = eds_hent("DayAheadPrices", ["TimeUTC", "DayAheadPriceDKK"], max(start, skift), slut, omraade)
         dele.append(d.rename(columns={"TimeUTC": "tid", "DayAheadPriceDKK": "pris"}))
     except Exception as e:
         print(f"Advarsel: kunne ikke hente DayAheadPrices ({e})")
@@ -149,6 +150,22 @@ def hent_vejr(refresh):
     v = v.rename(columns={"temperature_2m": "temp", "wind_speed_100m": "vind", "shortwave_radiation": "sol"})
     v.to_csv(fil)
     return v
+
+
+NABOER = ("DE", "SE4", "NO2")
+
+
+def hent_nabopriser(refresh):
+    """Day-ahead-priser i Tyskland, Sydsverige og Sydnorge (kr/kWh). Afspejler gas, kul og CO2-niveauet.
+    Returnerer None, hvis det ikke kan hentes."""
+    try:
+        kol = {n: hent_priser(refresh, n) for n in NABOER}
+    except BaseException as ex:
+        if isinstance(ex, KeyboardInterrupt):
+            raise
+        print(f"Advarsel: priser i nabolandene kunne ikke hentes ({type(ex).__name__}). Modellen kører uden.")
+        return None
+    return pd.DataFrame(kol)
 
 
 EKSTRA_PUNKTER = {"anholt": (56.6, 11.2), "hornsrev": (55.5, 7.9), "kriegers": (55.0, 12.9), "de_nord": (54.0, 9.0),
@@ -735,7 +752,7 @@ def vejr_afledt(base):
     return pd.DataFrame(ny, index=base.index)
 
 
-def lav_features2(df, ekstra=None, udvidet=False):
+def lav_features2(df, ekstra=None, udvidet=False, nabo=None):
     """Én række pr. (time, j). df: UTC-indeks med pris (NaN i fremtiden), temp, vind, sol."""
     df, X0 = lav_features(df)
     base = X0.drop(columns=[c for c in X0.columns if c.startswith("pris_")])
@@ -750,6 +767,12 @@ def lav_features2(df, ekstra=None, udvidet=False):
     M = {w: p.rolling(w, min_periods=max(6, w // 4)).mean() for w in (24, 72, 168, 336, 720)}
     sd = p.rolling(168, min_periods=48).std()
     timer = lokal.hour.to_numpy()
+    naboer = {}
+    if nabo is not None:
+        full = pd.date_range(base.index.min(), base.index.max(), freq="h")
+        for n in nabo.columns:
+            pn = nabo[n].reindex(full)
+            naboer[n] = (pn.rolling(24, min_periods=12).mean(), pn.rolling(168, min_periods=48).mean(), pn)
     dele = []
     for j in JS:
         o = (lokal.normalize() - pd.DateOffset(days=j - 1)).tz_convert("UTC")   # første time, der ikke var kendt
@@ -761,6 +784,10 @@ def lav_features2(df, ekstra=None, udvidet=False):
         Xj["std168"] = sd.reindex(sidste).to_numpy()
         Xj["sidste_dag_time"] = p.reindex(o - pd.Timedelta(hours=24) + pd.to_timedelta(timer, unit="h")).to_numpy()
         Xj["lag168"] = p.shift(168).to_numpy()
+        for n, (m24, m168, pn) in naboer.items():
+            Xj[f"{n}_niv24"] = m24.reindex(sidste).to_numpy()
+            Xj[f"{n}_niv168"] = m168.reindex(sidste).to_numpy()
+            Xj[f"{n}_sidste_dag_time"] = pn.reindex(o - pd.Timedelta(hours=24) + pd.to_timedelta(timer, unit="h")).to_numpy()
         dele.append(Xj)
     return df, pd.concat(dele)
 
@@ -950,7 +977,7 @@ def eksport(mappe, refresh, halvering, kalibrer):
             "hist_fra": hidx[0].strftime("%Y-%m-%dT%H:%M:%SZ"), "hist": afrund(hist),
             "kalibrering": {str(j): {k: round(v, 4) for k, v in kv.items()} for j, kv in korr.items()} if korr else None,
         }
-    prog = {"version": 1, "demo": False, "genereret": genereret, "fra": fra, "timer": EKSPORT_TIMER,
+    prog = {"version": 1, "model": 2, "demo": False, "genereret": genereret, "fra": fra, "timer": EKSPORT_TIMER,
             "enhed": "kr/kWh, spotpris uden tariffer, afgifter og moms", "omraader": omraader}
     (mappe / "prognose.json").write_text(json.dumps(prog, separators=(",", ":")), encoding="utf-8")
 

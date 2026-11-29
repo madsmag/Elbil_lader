@@ -58,3 +58,15 @@ python -m http.server 8000
 - Appen sender ikke notifikationer. Sæt bilens eller laderens timer efter anbefalingen.
 
 Kilder: [Energi Data Service](https://www.energidataservice.dk) og [Open-Meteo](https://open-meteo.com).
+
+## Versioner
+
+Versionsnummeret står i `docs/version.js` og øverst under Indstillinger i appen.
+
+- 1.6.0 Kroner-test og kommandolinjen bruger model 2. Versionsnummer i appen.
+- 1.5.0 Prognosemodel 2 (niveau efter kendte priser, vejr i nabolande, helligdage, to modeller midlet).
+- 1.4.0 Test af prognosen i appen.
+- 1.3.0 Batteriniveau falder automatisk efter ugeplanens kørsel.
+- 1.2.0 Uge og ladetider som fane, forbrug i km.
+- 1.1.0 Ladeplan med batteriniveau, ugeplan og sammenligning med Clever-metoden.
+- 1.0.0 Første webapp.

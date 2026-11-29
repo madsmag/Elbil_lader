@@ -36,25 +36,27 @@ def main():
     priser = e.hent_priser(True)
     ekstra = e.hent_ekstra_vejr(True)
     df = vejr.join(priser.rename("pris"), how="outer")
+    nabo = e.hent_nabopriser(True)
+    print("Nabopriser:", None if nabo is None else {c: int(nabo[c].notna().sum()) for c in nabo.columns})
     sidste = df["pris"].dropna().index.max()
     print("Data til", sidste, f"({time.time() - t0:.0f} s)", "ekstra vejr:", None if ekstra is None else list(ekstra.columns))
 
-    varianter = [("E nu (model 2)", False, e.HALVERING_DAGE), ("F + vejr over døgn og flere døgn", True, e.HALVERING_DAGE),
-                 ("G som F, halvering 90 dage", True, 90)]
+    varianter = [("F vejr over døgn og flere døgn", True, e.HALVERING_DAGE, False),
+                 ("H som F + priser i DE, SE4 og NO2", True, e.HALVERING_DAGE, True)]
     resultat = {}
     diag_x = {}
-    for navn, udv, halv in varianter:
+    for navn, udv, halv, nb in varianter:
         rs = []
         for f in range(FOLDS):
             slut = sidste - pd.Timedelta(days=DAGE * f)
             d = df[df.index <= slut + pd.Timedelta(hours=1)].copy()
             d.loc[d.index > slut, "pris"] = np.nan
-            d2, Xs = e.lav_features2(d, ekstra, udvidet=udv)
+            d2, Xs = e.lav_features2(d, ekstra, udvidet=udv, nabo=nabo if nb else None)
             r = e.koer_backtest2(d2, Xs, DAGE, halv, True)
             niv, form = maal_dag(r)
             rs.append({"mae": r["kal"]["mae"], "bias": r["kal"]["bias"], "dk": r["kal"]["daekning"], "over": r["kal"]["over"],
                        "under": r["kal"]["under"], "niv": niv, "form": form, "base": r["mae_base"], "j": r["mae_j"]})
-            if f == 0 and navn.startswith("E"):       # seneste periode, til diagnose af de værste dage
+            if f == 0 and navn.startswith("F"):       # seneste periode, til diagnose af de værste dage
                 y, jj, tid = d2["pris"].reindex(Xs.index).to_numpy(), Xs["j"].to_numpy(), Xs.index
                 cut = d2["pris"].dropna().index.max() - pd.Timedelta(days=DAGE)
                 te = ~np.isnan(y) & (tid >= cut) & (jj <= 3)

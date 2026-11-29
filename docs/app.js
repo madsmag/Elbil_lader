@@ -502,7 +502,8 @@ function viewIndstillinger() {
   const area = (v, t) => '<button class="chip" data-act="omraade" data-v="' + v + '" aria-pressed="' + (s.omraade === v) + '">' + t + '</button>';
   const sw = (key, label, sub) => '<div class="row" style="min-height:52px"><div><div style="font-weight:500">' + label + '</div><div class="small label" style="font-weight:400">' + sub + '</div></div>' +
     '<button class="switch" role="switch" aria-checked="' + s[key] + '" aria-label="' + label + '" data-act="sw" data-v="' + key + '"></button></div>';
-  return '<a class="back" href="#/lad">' + ICON.back + 'Tilbage</a><h1 style="padding:0 4px">Indstillinger</h1>' + banner() +
+  return '<a class="back" href="#/lad">' + ICON.back + 'Tilbage</a><h1 style="padding:0 4px">Indstillinger</h1>' +
+    '<div class="sub" style="padding:0 4px">Version ' + esc(self.APP_VERSION || '?') + (p.model ? ' · Prognosemodel ' + p.model : '') + '</div>' + banner() +
     '<section class="card"><h2>Prisområde</h2><div class="seg">' + area('DK1', 'DK1 · Vest') + area('DK2', 'DK2 · Øst') + '</div><p class="sub" style="margin:0">Vest er Jylland og Fyn. Øst er Sjælland, Lolland-Falster og Bornholm.</p></section>' +
     '<section class="card"><h2><label for="netsog">Netselskab</label></h2><input id="netsog" type="search" placeholder="Søg, fx Cerius" value="' + esc(S.netFilter) + '" data-in="netfilter" autocomplete="off">' +
     '<div id="netlist" role="radiogroup" aria-label="Netselskab">' + netListHtml() + '</div><p class="sub" style="margin:0">Står på din elregning.</p></section>' +
