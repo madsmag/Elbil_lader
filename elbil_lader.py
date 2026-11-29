@@ -529,30 +529,38 @@ def sammenlign(df, X, dage=60):
               f"{r['raa']['daekning']:>12.0%}{r['kal']['daekning']:>11.0%}")
 
 
-def kroner_backtest(df, X, tillaeg_fn, dage, halvering, kalibrer, kwh, effekt, klar, beslut_tid,
+def kroner_backtest(df, Xs, tillaeg_fn, dage, halvering, kalibrer, kwh, effekt, klar, beslut_tid,
                     horisonter, min_bes):
     """Simulerer et ladebehov hver dag og sammenligner i kroner: lad straks, følg modellens råd
-    og perfekt (kender facit). Modellen bruger kun priser, der var kendt på beslutningstidspunktet."""
+    og perfekt (kender facit). Modellen bruger kun priser, der var kendt på beslutningstidspunktet
+    (model 2: j = antal dage efter sidste kendte dag)."""
     y = df["pris"]
-    kendt = y.notna()
     slut = y.dropna().index.max()
     cut = slut - pd.Timedelta(days=dage)
     calstart = cut - pd.Timedelta(days=KALIBRERING_DAGE)
-    tr = kendt & (X.index < calstart)
-    cal = kendt & (X.index >= calstart) & (X.index < cut)
+    yv = y.reindex(Xs.index).to_numpy()
+    tid, jj = Xs.index, Xs["j"].to_numpy()
+    kendt = ~np.isnan(yv)
+    tr, cal = kendt & (tid < calstart), kendt & (tid >= calstart) & (tid < cut)
     ald = tr | cal
     k = None
     if kalibrer:
-        m1 = traen(X[tr], y[tr], vaegte(X.index[tr.to_numpy()], halvering))
-        k = kalibrering(m1, X[cal], y[cal])
-    m2 = traen(X[ald], y[ald], vaegte(X.index[ald.to_numpy()], halvering))
-    idx = X.index[(X.index >= cut) & (X.index <= slut)]
-    pred = forudsig(m2, X.loc[idx])
-    if k:
-        pred = anvend_kalibrering(pred, k)
+        m1 = traen2(Xs[tr], yv[tr], vaegte(tid[tr], halvering))
+        k = kalibrering2(m1, Xs[cal], yv[cal])
+    m2 = traen2(Xs[ald], yv[ald], vaegte(tid[ald], halvering))
+    te = tid >= cut
+    raa = forudsig2(m2, Xs[te])
+    pj_all = anvend_kalibrering2(raa, jj[te], k) if k else raa
+    idx = df.index[(df.index >= cut) & (df.index <= slut)]
     tillaeg = tillaeg_fn(idx) if tillaeg_fn else None
     pris_akt = samlet_pris(y.loc[idx], tillaeg)
-    pris_pred = samlet_pris(pred["median"], tillaeg)
+    pris_pred = {}
+    for jv in sorted(set(jj[te])):
+        mk = jj[te] == jv
+        med = pd.Series(pj_all["median"].to_numpy()[mk], index=tid[te][mk]).reindex(idx)
+        pris_pred[int(jv)] = samlet_pris(med, tillaeg)
+    dag_nr = np.asarray(idx.tz_convert(TZ).normalize().tz_localize(None), dtype="datetime64[D]").astype(int)
+    dag_serie = pd.Series(dag_nr, index=idx)
 
     th, tm = (int(v) for v in beslut_tid.split(":"))
     kh, km = (int(v) for v in klar.split(":"))
@@ -575,7 +583,11 @@ def kroner_backtest(df, X, tillaeg_fn, dage, halvering, kalibrer, kwh, effekt, k
             pa = pris_akt.loc[vindue]
             if pa.isna().any():
                 continue
-            pm = pa.where(vindue < kendt_til, pris_pred.loc[vindue])  # kendt pris, ellers prognose
+            sidste_kendte = (kendt_til - pd.Timedelta(hours=1)).tz_convert(TZ).tz_localize(None).normalize()
+            sk = np.datetime64(sidste_kendte.date(), "D").astype(int)
+            jv = np.clip(dag_serie.loc[vindue].to_numpy() - sk, 1, max(JS))
+            prog = pd.Series([pris_pred[int(q)].loc[t] for q, t in zip(jv, vindue)], index=vindue)
+            pm = pa.where(vindue < kendt_til, prog)  # kendt pris, ellers prognose
             b = [(dl, kwh)]
             straks = lav_plan(pm, start, b, effekt, "straks")
             bedst = lav_plan(pm, start, b, effekt, "billigst")
@@ -701,7 +713,29 @@ def helligdag(lokal):
     return ud
 
 
-def lav_features2(df, ekstra=None):
+def vejr_afledt(base):
+    """Vejr over hele døgn og flere døgn (også fremad i tid, da prognosen kendes), samt stille og mørke perioder."""
+    ny = {}
+    for c in ("vind", "w_hav", "w_de", "w_se", "sol", "s_de", "temp"):
+        if c not in base:
+            continue
+        v = base[c]
+        ny[c + "_c24"] = v.rolling(24, center=True, min_periods=12).mean()
+        ny[c + "_c72"] = v.rolling(72, center=True, min_periods=24).mean()
+        if c in ("vind", "w_hav", "w_de"):
+            ny[c + "_min24"] = v.rolling(24, center=True, min_periods=12).min()
+    if "w_de" in base and "w_hav" in base:
+        stille = ((base["w_de"] < 4) & (base["w_hav"] < 4)).astype(float)
+        ny["stille_c48"] = stille.rolling(48, center=True, min_periods=24).mean()
+        if "s_de" in base:
+            moerk = ((base["s_de"] < 50) & (base["w_de"] < 4)).astype(float)
+            ny["moerk_stille_c24"] = moerk.rolling(24, center=True, min_periods=12).mean()
+    if "temp_c24" in ny:
+        ny["varmebehov_c24"] = (15 - ny["temp_c24"]).clip(lower=0)
+    return pd.DataFrame(ny, index=base.index)
+
+
+def lav_features2(df, ekstra=None, udvidet=False):
     """Én række pr. (time, j). df: UTC-indeks med pris (NaN i fremtiden), temp, vind, sol."""
     df, X0 = lav_features(df)
     base = X0.drop(columns=[c for c in X0.columns if c.startswith("pris_")])
@@ -710,6 +744,8 @@ def lav_features2(df, ekstra=None):
     if ekstra is not None:
         for c in ekstra.columns:
             base[c] = ekstra[c].reindex(base.index).to_numpy()
+    if udvidet:
+        base = base.join(vejr_afledt(base))
     p = df["pris"]
     M = {w: p.rolling(w, min_periods=max(6, w // 4)).mean() for w in (24, 72, 168, 336, 720)}
     sd = p.rolling(168, min_periods=48).std()
@@ -993,7 +1029,7 @@ def main():
                 ap.error("--vis-tariffer kræver --netselskab")
             vis_tariffer(tarif_df, a.netselskab)
         return
-    if not a.behov and not a.kroner_backtest:
+    if not (a.behov or a.kroner_backtest or a.backtest or a.sammenlign):
         ap.error("--behov mangler (fx --behov \"2026-11-23 07:00=25\")")
 
     behov = []
@@ -1006,24 +1042,24 @@ def main():
     priser = hent_priser(a.refresh)
     vejr = hent_vejr(a.refresh)
     df = vejr.join(priser.rename("pris"), how="outer")
-    df, X = lav_features(df)
+    ekstra = hent_ekstra_vejr(a.refresh)
+    df2, Xs = lav_features2(df, ekstra)
 
     kalibrer = not a.ingen_kalibrering
     if a.sammenlign:
-        sammenlign(df, X, dage=a.backtest_dage)
-    if a.backtest or not a.kroner_backtest or a.behov:
-        ekstra = hent_ekstra_vejr(a.refresh)
-        df2, Xs = lav_features2(df, ekstra)
+        df1, X1 = lav_features(df)
+        sammenlign(df1, X1, dage=a.backtest_dage)
     if a.backtest:
         backtest2(df2, Xs, dage=a.backtest_dage, halvering=a.halvering, kalibrer=kalibrer)
     if a.kroner_backtest:
         tarif_df = hent_tariffer(a.refresh) if a.netselskab else None
         fn = ((lambda idx: lav_tillaeg(tarif_df, a.netselskab, idx, a.tarifkode, a.tillaeg))
               if a.netselskab else None)
-        kroner_backtest(df, X, fn, a.backtest_dage, a.halvering, kalibrer, a.sim_kwh, a.effekt,
+        kroner_backtest(df2, Xs, fn, a.backtest_dage, a.halvering, kalibrer, a.sim_kwh, a.effekt,
                         a.sim_klar, a.sim_tid, [int(v) for v in a.sim_dage.split(",")], a.min_besparelse)
-        if not behov:
-            return
+
+    if not behov:
+        return
 
     y = df2["pris"]
     nu = pd.Timestamp.now(tz="UTC")
