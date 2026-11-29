@@ -15,7 +15,7 @@ const store = {
 const dagUge = (km, away) => ({ km, away, fra: '07:00', til: '17:00' });
 const DEF = { omraade: 'DK2', net: null, eff: 11, tillaeg: 0, moms: true, bat: 60, soc: 50, socTs: 0, minP: 20, maxP: 80,
   fk: 18, uge: [dagUge(60, true), dagUge(60, true), dagUge(60, true), dagUge(60, true), dagUge(60, true), dagUge(40, false), dagUge(40, false)] };
-const S = { prog: null, tar: null, D: null, err: null, route: 'lad', netFilter: '',
+const S = { bt: undefined, btArea: null, prog: null, tar: null, D: null, err: null, route: 'lad', netFilter: '',
   s: Object.assign({}, DEF, store.get('settings', {})), lad: store.get('ladninger', []).filter((x) => x.v === 2) };
 if (!Array.isArray(S.s.uge) || S.s.uge.length !== 7) S.s.uge = DEF.uge;
 if (!S.s.socTs) { S.s.socTs = Date.now(); store.set('settings', S.s); }
@@ -429,6 +429,62 @@ function viewBesparelse() {
   return h;
 }
 
+/* ---------- test af prognosen ---------- */
+function bandChart(c, label) {
+  const n = c.median.length, W = 320, Hh = 130, pl = 28, pw = W - pl - 4, pt = 6, ph = Hh - pt - 8;
+  const all = [].concat(c.faktisk, c.median, c.lav, c.hoej).filter((v) => v != null);
+  let lo = Math.min(...all), hi = Math.max(...all); lo = Math.floor(lo * 4) / 4; hi = Math.ceil(hi * 4) / 4; if (hi - lo < 0.5) hi = lo + 0.5;
+  const x = (i) => (pl + (n > 1 ? i / (n - 1) : 0) * pw).toFixed(1), y = (v) => (pt + (1 - (v - lo) / (hi - lo)) * ph).toFixed(1);
+  const path = (arr) => { let d = '', pen = false; arr.forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? 'L' : 'M') + x(i) + ' ' + y(v); pen = true; }); return d; };
+  let band = 'M';
+  for (let i = 0; i < n; i++) band += (i ? 'L' : '') + x(i) + ' ' + y(c.hoej[i] ?? c.median[i]);
+  for (let i = n - 1; i >= 0; i--) band += 'L' + x(i) + ' ' + y(c.lav[i] ?? c.median[i]);
+  let grid = '';
+  for (let v = Math.ceil(lo * 2) / 2; v <= hi + 1e-9; v += 0.5) grid += '<line x1="' + pl + '" x2="' + (W - 4) + '" y1="' + y(v) + '" y2="' + y(v) + '" class="dsep"/><text x="' + (pl - 4) + '" y="' + (Number(y(v)) + 3) + '" text-anchor="end" class="tx">' + nf(v, 1) + '</text>';
+  return '<svg viewBox="0 0 ' + W + ' ' + Hh + '" class="soc" role="img" aria-label="' + esc(label) + '">' + grid + '<path d="' + band + 'Z" class="bandp"/>' +
+    '<path d="' + path(c.median) + '" class="lb"/><path d="' + path(c.faktisk) + '" class="lp"/></svg>';
+}
+const pc = (v) => (v == null ? '–' : Math.round(v * 100) + ' %');
+const kk = (v, d = 3) => (v == null ? '–' : nf(v, d));
+
+function viewTest() {
+  const back = '<a class="back" href="#/indstillinger">' + ICON.back + 'Tilbage</a><h1 style="padding:0 4px">Test af prognosen</h1>';
+  if (S.bt === undefined) return back + '<p class="loading">Henter test ...</p>';
+  if (!S.bt) return back + '<section class="card"><h2>Testen er ikke klar endnu</h2><p class="sub" style="margin:0">Testen oprettes af den automatiske opdatering. Den kommer med ved næste kørsel af "Opdater prognose og tariffer" på GitHub.</p></section>';
+  const area = S.bt.omraader[S.btArea] ? S.btArea : Object.keys(S.bt.omraader)[0], b = S.bt.omraader[area], m = b.med || b.uden;
+  const chip = (v) => S.bt.omraader[v] ? '<button class="chip" data-act="btomr" data-v="' + v + '" aria-pressed="' + (area === v) + '">' + v + (v === 'DK1' ? ' · Vest' : ' · Øst') + '</button>' : '';
+  const better = b.mae_base ? Math.round((1 - m.mae / b.mae_base) * 100) : null;
+  const dg = b.dagligt, dn = dg.median.length, d0 = Date.parse(dg.fra), dlab = (i) => F.dm.format(d0 + i * 864e5);
+  const sw = b.sidste_uge, s0 = Date.parse(sw.fra), sn = sw.median.length;
+  const maxU = 1;
+  const weeks = b.uger.map((u) => '<div title="' + esc(u.fra) + '"><span class="v num">' + pc(u.daekning) + '</span><span class="b" style="height:' + Math.max(4, Math.round((u.daekning || 0) / maxU * 64)) + 'px"></span><span class="w">u' + isoWeek(Date.parse(u.fra + 'T12:00:00Z')).w + '</span></div>').join('');
+  const row = (navn, f, a, c2) => '<div class="item"><div class="l"><b>' + navn + '</b></div><div class="r"><span class="num">' + (a == null ? '–' : f(a)) + '</span><span class="small num">' + (c2 == null ? '' : f(c2)) + '</span></div></div>';
+  const u = b.uden, k = b.med;
+  return back + '<div class="sub" style="padding:0 4px">Sådan havde modellen klaret sig de seneste ' + b.dage + ' dage. Den er kun trænet på data før testperioden og forudsiger derefter dagene i den.</div>' + banner() +
+    '<section class="card"><div class="chips" role="group" aria-label="Prisområde">' + chip('DK1') + chip('DK2') + '</div></section>' +
+    '<section class="rec"><div class="verdict">Resultat</div><div class="headline">' + (better != null && better > 0 ? better + ' % bedre end et simpelt gæt' : 'Ikke bedre end et simpelt gæt') + '</div>' +
+    '<div class="text">I gennemsnit rammer modellen ' + kk(m.mae, 2) + ' kr/kWh ved siden af pr. time. Gættet "samme time sidste uge" rammer ' + kk(b.mae_base, 2) + ' kr/kWh ved siden af.</div>' +
+    '<div class="range">Intervallet indeholder den rigtige pris i ' + pc(m.daekning) + ' af timerne. Målet er ca. 60 %.</div></section>' +
+    '<div class="tiles"><div class="tile good"><span class="label">Model, fejl</span><b class="num">' + kk(m.mae, 2) + ' kr</b></div><div class="tile"><span class="label">Simpelt gæt</span><b class="num">' + kk(b.mae_base, 2) + ' kr</b></div>' +
+    '<div class="tile"><span class="label">Dækning</span><b class="num">' + pc(m.daekning) + '</b></div></div>' +
+    '<section class="card"><div class="row"><h2>Dagsgennemsnit</h2><span class="legend" style="margin:0"><span><i style="background:var(--sel)"></i>Faktisk</span><span><i style="background:var(--mute)"></i>Model</span></span></div>' +
+    bandChart({ faktisk: dg.faktisk, median: dg.median, lav: dg.lav, hoej: dg.hoej }, 'Faktisk og forudsagt dagspris') +
+    '<div class="axis"><span>' + esc(dlab(0)) + '</span><span>Grå flade: usikkerhedsinterval</span><span>' + esc(dlab(dn - 1)) + '</span></div><p class="sub" style="margin:0">kr/kWh, spotpris uden afgifter og moms.</p></section>' +
+    '<section class="card"><div class="row"><h2>Seneste 7 dage, pr. time</h2></div>' +
+    bandChart({ faktisk: sw.faktisk, median: sw.median, lav: sw.lav, hoej: sw.hoej }, 'Faktisk og forudsagt pris pr. time den seneste uge') +
+    '<div class="axis"><span>' + esc(wd(s0)) + ' ' + F.dm.format(s0) + '</span><span>' + esc(wd(s0 + (sn - 1) * H)) + ' ' + F.dm.format(s0 + (sn - 1) * H) + '</span></div></section>' +
+    '<section class="card"><h2>Dækning pr. uge</h2><div class="weeks" style="margin:0">' + weeks + '</div><p class="sub" style="margin:0">Andel af timer, hvor den rigtige pris lå i intervallet. Ca. 60 % er ideelt.</p></section>' +
+    '<section class="card list" style="gap:0;padding-top:12px;padding-bottom:6px"><div class="row" style="padding-bottom:6px"><h2>Før og efter kalibrering</h2><span class="label">før · efter</span></div>' +
+    row('Fejl (kr/kWh)', (v) => kk(v), u.mae, k && k.mae) + row('Bias (kr/kWh)', (v) => (v > 0 ? '+' : '') + kk(v), u.bias, k && k.bias) +
+    row('Dækning', pc, u.daekning, k && k.daekning) + row('Pris under interval', pc, u.under, k && k.under) + row('Pris over interval', pc, u.over, k && k.over) + '</section>' +
+    '<p class="hint">Fejl er gennemsnittet af forskellen mellem forudsagt og faktisk pris. Bias viser, om modellen gætter for højt (+) eller for lavt (−). Under og over bør hver ligge omkring 20 %. Testen bruger faktisk vejr i stedet for vejrprognoser og er derfor lidt pænere end virkeligheden. Test kørt ' + esc(cap(F.wd.format(Date.parse(S.bt.genereret)).replace('.', '')) + ' ' + hmf(Date.parse(S.bt.genereret))) + '.</p>';
+}
+async function loadTest() {
+  if (S.bt !== undefined) return;
+  try { const r = await fetch('data/backtest.json', { cache: 'no-cache' }); S.bt = r.ok ? await r.json() : null; } catch (e) { S.bt = null; }
+  if (S.route === 'test') render();
+}
+
 /* ---------- indstillinger ---------- */
 function netListHtml() {
   const f = S.netFilter.trim().toLowerCase(), cur = S.D ? S.D.netObj.navn : S.s.net;
@@ -454,22 +510,23 @@ function viewIndstillinger() {
     '<div class="row"><div><label for="til">Leverandørtillæg (kr/kWh)</label><div class="small label" style="font-weight:400">Ekskl. moms, fra din regning</div></div><input id="til" type="number" inputmode="decimal" min="0" max="5" step="0.01" value="' + s.tillaeg + '" data-in="tillaeg"></div>' +
     sw('moms', 'Priser inkl. moms', '25 % moms lægges oveni') + '</section>' +
     '<section class="card"><h2>Data</h2><p class="sub" style="margin:0">Prognose genereret ' + esc(cap(F.wd.format(Date.parse(p.genereret)).replace('.', '')) + ' ' + hmf(Date.parse(p.genereret))) + '. Kilder: Energi Data Service og Open-Meteo. Prognosen er et skøn, og kun priserne for i dag og i morgen er endelige.</p>' +
-    '<button class="link-btn danger" data-act="nulstil">Slet gemte ladninger (' + S.lad.length + ')</button></section>';
+    '<a class="link-btn" href="#/test">Test af prognosen</a><button class="link-btn danger" data-act="nulstil">Slet gemte ladninger (' + S.lad.length + ')</button></section>';
 }
 
 /* ---------- render og hændelser ---------- */
 function render() {
   const v = document.getElementById('view'), r = S.route;
-  document.body.classList.toggle('subpage', r === 'indstillinger');
+  document.body.classList.toggle('subpage', r === 'indstillinger' || r === 'test');
   document.querySelectorAll('#tabs a').forEach((a) => { if (a.dataset.tab === r) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   if (S.err) { v.innerHTML = '<p class="err">' + esc(S.err) + '</p><button class="btn plain" data-act="retry">Prøv igen</button>'; return; }
   if (!S.D) { v.innerHTML = '<p class="loading">Henter priser ...</p>'; return; }
-  const views = { lad: viewLad, priser: viewPriser, besparelse: viewBesparelse, indstillinger: viewIndstillinger, uge: viewUge };
+  const views = { lad: viewLad, priser: viewPriser, besparelse: viewBesparelse, indstillinger: viewIndstillinger, uge: viewUge, test: viewTest };
   v.innerHTML = (views[r] || viewLad)();
 }
 function route() {
   const r = (location.hash.replace(/^#\/?/, '') || 'lad');
-  S.route = ['lad', 'priser', 'besparelse', 'indstillinger', 'uge'].includes(r) ? r : 'lad';
+  S.route = ['lad', 'priser', 'besparelse', 'indstillinger', 'uge', 'test'].includes(r) ? r : 'lad';
+  if (S.route === 'test') { if (!S.btArea) S.btArea = S.s.omraade; loadTest(); }
   render(); window.scrollTo(0, 0);
 }
 function gem() {
@@ -495,6 +552,7 @@ function act(a, v) {
   else if (a === 'omraade') { s.omraade = v; saveSettings(); prep(); }
   else if (a === 'net') { s.net = v; saveSettings(); prep(); }
   else if (a === 'sw') { s[v] = !s[v]; saveSettings(); prep(); }
+  else if (a === 'btomr') { S.btArea = v; }
   else if (a === 'nulstil') { S.lad = []; saveLad(); }
   else if (a === 'retry') { S.err = null; load(); return; }
   render();
@@ -523,8 +581,8 @@ document.addEventListener('change', (e) => {
   else if (t.dataset.in === 'tillaeg') { const v = parseFloat(String(t.value).replace(',', '.')); if (v >= 0 && v <= 5) { s.tillaeg = v; saveSettings(); prep(); } render(); }
 });
 window.addEventListener('hashchange', route);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.prog) { prep(); if (S.route !== 'indstillinger' && S.route !== 'uge') render(); } });
-setInterval(() => { if (S.prog && S.route !== 'indstillinger' && S.route !== 'uge' && !document.hidden) { prep(); render(); } }, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.prog) { prep(); if (S.route !== 'indstillinger' && S.route !== 'uge' && S.route !== 'test') render(); } });
+setInterval(() => { if (S.prog && S.route !== 'indstillinger' && S.route !== 'uge' && S.route !== 'test' && !document.hidden) { prep(); render(); } }, 60000);
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 route();

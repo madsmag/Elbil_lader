@@ -648,6 +648,36 @@ def byg_prognose(df, X, halvering, kalibrer, start, timer):
     return pred, korr, y
 
 
+def backtest_data(df, X, halvering, kalibrer, dage=60):
+    """Backtest som data til webappen: målinger, dækning pr. uge og faktisk mod forudsagt pris."""
+    r = koer_backtest(df, X, dage, halvering, kalibrer)
+    p, yt = r["kal_p"], r["yt"]
+    rd = lambda v, n=4: None if v is None or not np.isfinite(v) else round(float(v), n)
+    sam = pd.DataFrame({"faktisk": yt, "median": p["median"], "lav": p["lav"], "hoej": p["hoej"]}).dropna()
+    lokal = sam.copy()
+    lokal.index = lokal.index.tz_convert(TZ)
+    dag = lokal.resample("D").mean().dropna()
+    inde = ((sam["faktisk"] >= sam["lav"]) & (sam["faktisk"] <= sam["hoej"])).astype(float)
+    inde.index = inde.index.tz_convert(TZ)
+    uge = inde.resample("W-MON", label="left", closed="left").agg(["mean", "count"])
+    uge = uge[uge["count"] >= 24]
+    sidste = sam.iloc[-168:]
+    k = r["korr"]
+    return {
+        "dage": dage, "halvering": halvering, "kalibreret": bool(kalibrer),
+        "fra": sam.index[0].strftime("%Y-%m-%dT%H:%M:%SZ"), "til": sam.index[-1].strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "timer": int(len(sam)), "mae_base": rd(r["mae_base"]),
+        "uden": {a: rd(b) for a, b in r["raa"].items()},
+        "med": {a: rd(b) for a, b in r["kal"].items()} if r["kal"] else None,
+        "korrektion": {a: rd(b) for a, b in k.items()} if k else None,
+        "uger": [{"fra": i.strftime("%Y-%m-%d"), "daekning": rd(v["mean"])} for i, v in uge.iterrows()],
+        "dagligt": {"fra": dag.index[0].strftime("%Y-%m-%d"),
+                    **{c: afrund(dag[c]) for c in ("faktisk", "median", "lav", "hoej")}},
+        "sidste_uge": {"fra": sidste.index[0].strftime("%Y-%m-%dT%H:%M:%SZ"),
+                       **{c: afrund(sidste[c]) for c in ("faktisk", "median", "lav", "hoej")}},
+    }
+
+
 def eksport(mappe, refresh, halvering, kalibrer):
     """Skriver prognose.json og tariffer.json, som webappen læser."""
     global OMRAADE
@@ -659,13 +689,17 @@ def eksport(mappe, refresh, halvering, kalibrer):
     fra = start.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     vejr = hent_vejr(refresh)
-    omraader = {}
+    omraader, tests = {}, {}
     for omr in ("DK1", "DK2"):
         OMRAADE = omr
         print(f"\n=== Prognose for {omr} ===")
         priser = hent_priser(refresh)
         df, X = lav_features(vejr.join(priser.rename("pris"), how="outer"))
         pred, korr, y = byg_prognose(df, X, halvering, kalibrer, start, EKSPORT_TIMER)
+        try:
+            tests[omr] = backtest_data(df, X, halvering, kalibrer)
+        except Exception as e:      # en fejl i testen må ikke stoppe prognosen
+            print(f"Backtest for {omr} sprunget over: {type(e).__name__}: {e}")
         hidx = pd.date_range(start - pd.Timedelta(days=21), start - pd.Timedelta(hours=1), freq="h")
         hist = y.reindex(hidx)
         omraader[omr] = {
@@ -677,6 +711,10 @@ def eksport(mappe, refresh, halvering, kalibrer):
     prog = {"version": 1, "demo": False, "genereret": genereret, "fra": fra, "timer": EKSPORT_TIMER,
             "enhed": "kr/kWh, spotpris uden tariffer, afgifter og moms", "omraader": omraader}
     (mappe / "prognose.json").write_text(json.dumps(prog, separators=(",", ":")), encoding="utf-8")
+
+    if tests:
+        bt = {"version": 1, "genereret": genereret, "enhed": "kr/kWh, spotpris uden tariffer, afgifter og moms", "omraader": tests}
+        (mappe / "backtest.json").write_text(json.dumps(bt, separators=(",", ":")), encoding="utf-8")
 
     print("\n=== Tariffer ===")
     tdf = hent_tariffer(refresh)

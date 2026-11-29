@@ -155,3 +155,7 @@ input[type=range]{width:100%;height:32px;accent-color:var(--go)}
 input[type=time]{width:100%}
 .tider{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .tider label{display:flex;flex-direction:column;gap:4px;min-width:0}
+
+.soc .bandp{fill:var(--band);opacity:.5}
+.soc .tx{font:10px var(--font);fill:var(--mute)}
+.link-btn{display:block}
