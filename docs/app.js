@@ -327,33 +327,18 @@ function viewPriser() {
   const D = S.D, P = planCalc(), i0 = Math.max(0, Math.floor((Date.now() - D.t0) / H)), M = D.N - i0;
   const idx = Array.from({ length: M }, (_, k) => i0 + k), T = D.T;
   const chosen = new Set(P.chosen || []);
-  const ymax = Math.max(3, Math.ceil(Math.max(...idx.map((i) => T.hi[i])) * 2) / 2);
   const thr = { c: pctile(idx.map((i) => T.md[i]), 0.33), a: pctile(idx.map((i) => T.md[i]), 0.66), p: pctile(idx.map((i) => T.md[i]), 0.88) };
   const col = (v) => v <= thr.c ? 'var(--c-cheap)' : v >= thr.p ? 'var(--c-peak)' : v >= thr.a ? 'var(--c-amber)' : 'var(--c-mid)';
-  const cols = idx.map((i) => {
-    const hgt = T.md[i] / ymax * 100, lo = T.lo[i] / ymax * 100, bd = (T.hi[i] - T.lo[i]) / ymax * 100;
-    return '<div class="col' + (chosen.has(i) ? ' sel' : '') + '"><i class="bar" style="height:' + hgt.toFixed(1) + '%;background:' + col(T.md[i]) + ';opacity:' + (D.kendt[i] ? 1 : 0.62) + '"></i>' +
-      (bd > 0.3 ? '<i class="band" style="bottom:' + lo.toFixed(1) + '%;height:' + bd.toFixed(1) + '%"></i>' : '') + '</div>';
-  }).join('');
-  let grid = '';
-  for (let v = 1; v < ymax; v++) grid += '<div class="grid" style="bottom:' + (v / ymax * 100).toFixed(2) + '%"></div><div class="gl" style="bottom:' + (v / ymax * 100).toFixed(2) + '%">' + v + (v === 1 ? ' kr' : '') + '</div>';
-  // dagsskift og dagsnavne
-  let seps = '', labels = '', segStart = 0;
-  const marks = [];
-  idx.forEach((i, k) => { if (k > 0 && lp(D.t0 + i * H).hour === 0) marks.push(k); });
-  marks.forEach((k) => { seps += '<div class="sep" style="left:' + (k / M * 100).toFixed(2) + '%"></div>'; });
-  [0, ...marks].forEach((a, n, arr) => {
-    const b = arr[n + 1] ?? M;
-    if (b - a >= 6) labels += '<span style="left:' + (((a + b) / 2) / M * 100).toFixed(2) + '%">' + esc(wd(D.t0 + idx[a] * H)) + '</span>';
-  });
   const firstUnknown = idx.findIndex((i) => !D.kendt[i]);
-  let top = '';
-  if (firstUnknown > 0) {
-    seps += '<div class="sep known" style="left:' + (firstUnknown / M * 100).toFixed(2) + '%"></div>';
-    const bp = firstUnknown / M * 100;
-    top = (bp >= 24 ? '<span style="left:0">Kendte priser</span>' : bp >= 9 ? '<span style="left:0">Kendt</span>' : '') + '<span style="left:' + bp.toFixed(2) + '%;padding-left:5px">Prognose</span>';
-  } else if (firstUnknown === 0) top = '<span style="left:0">Prognose</span>';
-  else top = '<span style="left:0">Kendte priser</span>';
+  const day0 = (k) => lp(D.t0 + idx[k] * H);
+  const nKendt = firstUnknown === -1 ? M : firstUnknown;
+  const dayEnd = (k) => { let e = k + 1; while (e < M && day0(e).hour !== 0) e++; return e; };
+  const chips = [{ navn: 'Alle', a: 0, b: M }];
+  if (nKendt >= 6 && nKendt < M) chips.push({ navn: 'Kendte', a: 0, b: nKendt }, { navn: 'Prognose', a: nKendt, b: M });
+  const e0 = dayEnd(0); chips.push({ navn: 'Dag', a: 0, b: e0 });
+  if (e0 < M) chips.push({ navn: 'Morgen', a: e0, b: dayEnd(e0) });
+  S.pc = { n: M, i0, idx, chips, col, chosen, lo: idx.map((i) => T.lo[i]), md: idx.map((i) => T.md[i]), hi: idx.map((i) => T.hi[i]), kendt: idx.map((i) => !!D.kendt[i]) };
+  if (!S.pz || S.pz.i0 !== i0) S.pz = { a: 0, b: M, i0 };
   let iMin = idx[0], iMax = idx[0], sum = 0;
   idx.forEach((i) => { if (T.md[i] < T.md[iMin]) iMin = i; if (T.md[i] > T.md[iMax]) iMax = i; sum += T.md[i]; });
   const lbl = (i) => wd(D.t0 + i * H) + ' ' + hh(D.t0 + i * H) + ':00';
@@ -372,7 +357,8 @@ function viewPriser() {
   return '<h1 style="padding:0 4px">Priser</h1><div class="sub" style="padding:0 4px">Pris pr. kWh ' + (S.s.moms ? 'inkl.' : 'ekskl.') + ' moms og nettarif, 4 dage frem.</div>' + banner() +
     '<div class="legend"><span><i style="background:var(--c-cheap)"></i>Billig</span><span><i style="background:var(--c-peak)"></i>Dyr</span><span><i style="background:var(--band);border:1px solid var(--mute)"></i>Usikkerhed</span>' +
     (chosen.size ? '<span><i style="background:var(--chosen-bg);border:1px solid var(--sel)"></i>Din ladning</span>' : '') + '</div>' +
-    '<div class="chart"><div class="top">' + top + '</div><div class="plot" role="img" aria-label="Timepriser de næste 4 dage">' + grid + '<div class="cols">' + cols + '</div>' + seps + '</div><div class="days">' + labels + '</div></div>' +
+    '<div class="chart" id="pchart"></div>' +
+    '<div class="sub" style="padding:6px 4px 0">Knib eller brug +/− for at zoome. Træk for at flytte. Tryk på en time for at se prisen.</div>' +
     '<div class="tiles"><div class="tile good"><span class="label">Billigste time</span><b class="num">' + nf(T.md[iMin]) + ' kr</b><small>' + esc(lbl(iMin)) + '</small></div>' +
     '<div class="tile"><span class="label">Gennemsnit</span><b class="num">' + nf(sum / M) + ' kr</b><small>' + Math.round(M / 24) + ' dage</small></div>' +
     '<div class="tile bad"><span class="label">Dyreste time</span><b class="num">' + nf(T.md[iMax]) + ' kr</b><small>' + esc(lbl(iMax)) + '</small></div></div>' +
@@ -525,6 +511,14 @@ function render() {
   if (!S.D) { v.innerHTML = '<p class="loading">Henter priser ...</p>'; return; }
   const views = { lad: viewLad, priser: viewPriser, besparelse: viewBesparelse, indstillinger: viewIndstillinger, uge: viewUge, test: viewTest };
   v.innerHTML = (views[r] || viewLad)();
+  if (r === 'priser') mountPriser();
+}
+function mountPriser() {
+  const host = document.getElementById('pchart'), c = S.pc; if (!host || !c || !window.PriceChart) return;
+  const D = S.D, ms = (k) => D.t0 + c.idx[k] * H;
+  PriceChart.mount(host, { n: c.n, state: S.pz, chips: c.chips, lo: c.lo, md: c.md, hi: c.hi, kendt: c.kendt, chosen: new Set((S.pc.chosen ? [...S.pc.chosen] : []).map((i) => i - c.idx[0]).filter((k) => k >= 0)), color: c.col, fmt: (v, d) => nf(v, d),
+    hour: (k) => Number(hh(ms(k))), timeLabel: (k) => dayName(ms(k)) + ' kl. ' + hh(ms(k)) + '–' + pad((Number(hh(ms(k))) + 1) % 24),
+    dayLabel: (k, w) => w > 60 ? wd(ms(k)) + ' ' + F.dm.format(ms(k)) : wd(ms(k)), label: 'Timepriser' });
 }
 function route() {
   const r = (location.hash.replace(/^#\/?/, '') || 'lad');

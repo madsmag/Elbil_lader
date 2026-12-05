@@ -2,7 +2,7 @@
 // Skallen caches (stale-while-revalidate), data hentes netværk først, så priserne er friske.
 importScripts('version.js');
 const VERSION = self.APP_VERSION;
-const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'planner.js', 'version.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
+const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'planner.js', 'pricechart.js', 'version.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open('skal-' + VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

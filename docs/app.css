@@ -159,3 +159,26 @@ input[type=time]{width:100%}
 .soc .bandp{fill:var(--band);opacity:.5}
 .soc .tx{font:10px var(--font);fill:var(--mute)}
 .link-btn{display:block}
+
+/* interaktiv prisgraf */
+.pc-tools{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.pc-chip{font:600 12px/1 var(--font);padding:7px 9px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--mute);min-height:32px}
+.pc-chip[aria-pressed=true]{background:var(--sel);border-color:var(--sel);color:#fff}
+.pc-zoom{margin-left:auto;display:flex;gap:4px}
+.pc-btn{width:32px;height:32px;border-radius:10px;border:1px solid var(--line);background:transparent;color:inherit;font:600 18px/1 var(--font)}
+.pc-wrap{position:relative}
+.pc-svg{display:block;width:100%;touch-action:pan-y;user-select:none;-webkit-user-select:none;outline:none}
+.pc-svg:focus-visible{outline:2px solid var(--sel);border-radius:8px}
+.pc-t{font:500 10.5px var(--font);fill:var(--mute)}
+.pc-top{font-weight:600}.pc-dn{fill:currentColor;font-weight:600}
+.pc-v{font:600 10px var(--font);fill:currentColor}
+.pc-g{stroke:var(--line);stroke-width:1}.pc-g2{stroke:var(--mute);stroke-width:1}
+.pc-day{stroke:var(--line);stroke-width:1}
+.pc-k{stroke:var(--mute);stroke-width:1.2;stroke-dasharray:3 3}
+.pc-band{fill:var(--band);stroke:var(--mute);stroke-width:.6;stroke-opacity:.6}
+.pc-sel{fill:var(--chosen-bg)}
+.pc-cur{stroke:currentColor;stroke-width:1;stroke-opacity:.5}
+.pc-tip{position:absolute;pointer-events:none;background:var(--surface);color:inherit;border:1px solid var(--line);border-radius:10px;padding:6px 9px;box-shadow:0 4px 14px rgba(0,0,0,.18);font:500 12px/1.35 var(--font);white-space:nowrap}
+.pc-tt{color:var(--mute);font-size:11px}.pc-tp b{font-size:16px}
+.pc-ov{display:block;width:100%;margin-top:6px;touch-action:none}
+.pc-win{fill:var(--sel);fill-opacity:.15;stroke:var(--sel);stroke-width:1.2}
