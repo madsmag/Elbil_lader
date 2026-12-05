@@ -41,6 +41,8 @@
       const y = (v) => pt + ph - v / ymax * ph;
       let s = '<defs><clipPath id="pcclip"><rect x="' + pl + '" y="0" width="' + pw() + '" height="' + (pt + ph + 2) + '"/></clipPath></defs>';
       // vandrette linjer
+      let over = '';
+      for (let v = stepY; v < ymax + 1e-9; v += stepY) over += '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + y(v).toFixed(1) + '" y2="' + y(v).toFixed(1) + '" class="pc-go"/>';
       for (let v = stepY; v < ymax + 1e-9; v += stepY) s += '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + y(v).toFixed(1) + '" y2="' + y(v).toFixed(1) + '" class="pc-g"/><text x="' + (pl - 5) + '" y="' + (y(v) + 3.5).toFixed(1) + '" text-anchor="end" class="pc-t">' + fmt(v, stepY < 0.25 ? 2 : stepY < 1 ? 2 : 0).replace(/,00$/, '') + '</text>';
       s += '<g clip-path="url(#pcclip)">';
       // din ladning
@@ -52,6 +54,7 @@
         s += '<rect x="' + x.toFixed(1) + '" y="' + y(o.md[k]).toFixed(1) + '" width="' + w.toFixed(1) + '" height="' + Math.max(0.5, pt + ph - y(o.md[k])).toFixed(1) + '" rx="' + (bw > 8 ? 2 : 0) + '" fill="' + o.color(o.md[k]) + '"' + (kn ? '' : ' fill-opacity=".62"') + (sel === k ? ' stroke="var(--ink)" stroke-width="1.5"' : '') + '/>';
         if (bw >= 24) s += '<text x="' + (x + w / 2).toFixed(1) + '" y="' + (y(Math.max(o.md[k], o.hi[k])) - 3).toFixed(1) + '" text-anchor="middle" class="pc-v">' + fmt(o.md[k], 2) + '</text>';
       }
+      s += over;   // gitterlinjer oven på søjlerne, så højden kan aflæses
       // kendt/prognose
       if (firstUnknown > 0 && firstUnknown < n) {
         const xb = xOf(firstUnknown);

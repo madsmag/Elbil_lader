@@ -182,3 +182,4 @@ input[type=time]{width:100%}
 .pc-tt{color:var(--mute);font-size:11px}.pc-tp b{font-size:16px}
 .pc-ov{display:block;width:100%;margin-top:6px;touch-action:none}
 .pc-win{fill:var(--sel);fill-opacity:.15;stroke:var(--sel);stroke-width:1.2}
+.pc-go{stroke:var(--ink);stroke-opacity:.28;stroke-width:1;stroke-dasharray:2 3}
