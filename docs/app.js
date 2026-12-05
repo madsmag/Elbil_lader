@@ -358,7 +358,12 @@ function viewPriser() {
     '<div class="legend"><span><i style="background:var(--c-cheap)"></i>Billig</span><span><i style="background:var(--c-peak)"></i>Dyr</span><span><i style="background:var(--band);border:1px solid var(--mute)"></i>Usikkerhed</span>' +
     (chosen.size ? '<span><i style="background:var(--chosen-bg);border:1px solid var(--sel)"></i>Din ladning</span>' : '') + '</div>' +
     '<div class="chart" id="pchart"></div>' +
-    '<div class="sub" style="padding:6px 4px 0">Knib eller brug +/− for at zoome. Træk for at flytte. Tryk på en time for at se prisen.</div>' +
+    '<details class="pc-help" id="pchelp"' + (S.pcHelp ? ' open' : '') + '><summary>Sådan bruger du grafen</summary><ul>' +
+    '<li><b>Zoom:</b> knib med to fingre, eller brug + og −. Dobbelttryk viser alle dage.</li>' +
+    '<li><b>Flyt:</b> træk grafen, når du har zoomet ind, eller tryk i oversigten under grafen.</li>' +
+    '<li><b>Se en pris:</b> tryk på en time. Helt udzoomet kan du føre fingeren hen over grafen.</li>' +
+    '<li><b>Genveje:</b> Kendte og Prognose zoomer ind på de endelige og de beregnede priser.</li>' +
+    '<li>Lyse søjler med ramme er beregnede priser. Rammen viser usikkerheden.</li></ul></details>' +
     '<div class="tiles"><div class="tile good"><span class="label">Billigste time</span><b class="num">' + nf(T.md[iMin]) + ' kr</b><small>' + esc(lbl(iMin)) + '</small></div>' +
     '<div class="tile"><span class="label">Gennemsnit</span><b class="num">' + nf(sum / M) + ' kr</b><small>' + Math.round(M / 24) + ' dage</small></div>' +
     '<div class="tile bad"><span class="label">Dyreste time</span><b class="num">' + nf(T.md[iMax]) + ' kr</b><small>' + esc(lbl(iMax)) + '</small></div></div>' +
@@ -514,6 +519,7 @@ function render() {
   if (r === 'priser') mountPriser();
 }
 function mountPriser() {
+  const hd = document.getElementById('pchelp'); if (hd) hd.addEventListener('toggle', () => { S.pcHelp = hd.open; });
   const host = document.getElementById('pchart'), c = S.pc; if (!host || !c || !window.PriceChart) return;
   const D = S.D, ms = (k) => D.t0 + c.idx[k] * H;
   PriceChart.mount(host, { n: c.n, state: S.pz, chips: c.chips, lo: c.lo, md: c.md, hi: c.hi, kendt: c.kendt, chosen: new Set((S.pc.chosen ? [...S.pc.chosen] : []).map((i) => i - c.idx[0]).filter((k) => k >= 0)), color: c.col, fmt: (v, d) => nf(v, d),
