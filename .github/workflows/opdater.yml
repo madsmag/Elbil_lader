@@ -33,6 +33,13 @@ jobs:
       - name: Byg prognose og hent tariffer
         run: python elbil_lader.py --eksport docs/data --refresh
 
+      - name: Hent batteriniveau fra bilen
+        continue-on-error: true
+        run: python skoda_hent.py docs/data
+        env:
+          SKODA_API_KEY: ${{ secrets.SKODA_API_KEY }}
+          SKODA_VIN: ${{ secrets.SKODA_VIN }}
+
       - name: Gem ændringer
         run: |
           git config user.name "elbil-lader-bot"

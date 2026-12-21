@@ -18,7 +18,7 @@ const DEF = { omraade: 'DK2', net: null, eff: 11, tillaeg: 0, moms: true, bat: 6
 const S = { bt: undefined, btArea: null, prog: null, tar: null, D: null, err: null, route: 'lad', netFilter: '',
   s: Object.assign({}, DEF, store.get('settings', {})), lad: store.get('ladninger', []).filter((x) => x.v === 2) };
 if (!Array.isArray(S.s.uge) || S.s.uge.length !== 7) S.s.uge = DEF.uge;
-if (!S.s.socTs) { S.s.socTs = Date.now(); store.set('settings', S.s); }
+if (!S.s.socTs) { S.s.socTs = Date.now(); S.s.socKilde = 'start'; store.set('settings', S.s); }
 S.s.uge.forEach((u) => { if (u.km == null) u.km = Math.round((u.kwh || 0) / (S.s.fk / 100) / 5) * 5; delete u.kwh; });
 const dagKwh = (u) => u.km * S.s.fk / 100;
 const saveSettings = () => store.set('settings', S.s);
@@ -62,10 +62,18 @@ async function load() {
       fetch('data/tariffer.json', { cache: 'no-cache' }).then((r) => { if (!r.ok) throw new Error('tariffer ' + r.status); return r.json(); }),
     ]);
     S.prog = p; S.tar = t; S.err = null;
+    try { const r = await fetch('data/bil.json', { cache: 'no-cache' }); S.bil = r.ok ? await r.json() : null; } catch (e) { S.bil = null; }
+    brugBil();
   } catch (e) { S.err = 'Kunne ikke hente priser. Tjek din forbindelse og prøv igen. (' + e.message + ')'; }
   prep(); render();
 }
 
+/* Bilens egen aflæsning bruges, når den er nyere end det, du selv har indtastet. */
+function brugBil() {
+  const b = S.bil, s = S.s; if (!b || typeof b.soc !== 'number') return;
+  const ts = Date.parse(b.aflaest || b.opdateret); if (!(ts > 0) || ts > Date.now() + 3600e3) return;
+  if (ts > (s.socTs || 0) || s.socKilde === 'start') { s.soc = Math.max(0, Math.min(100, b.soc)); s.socTs = ts; s.socKilde = 'bil'; saveSettings(); }
+}
 function kendtFlags(a, shiftedT0, N, demo) {
   if (!demo) return a.kendt.slice();
   // Demo: priser for i morgen er kendt efter kl. 13, ellers kun resten af i dag
@@ -275,8 +283,11 @@ function viewLad() {
   const es = effSoc(now), kwhNow = Math.round(es.kwh);
   const stale = es.shown > 0.05 ? '<p class="sub" style="margin:0">Aflæst for ' + Math.round((now - s.socTs) / H) + ' timer siden, minus ' + nf(es.shown, 1) + ' kWh til ture siden. Justér skyderen, hvis bilen har ladet.</p>'
     : s.socTs && now - s.socTs > 12 * H ? '<p class="warn">Niveauet er ' + Math.round((now - s.socTs) / H) + ' timer gammelt. Opdater det for en rigtig plan.</p>' : '';
+  const fraBil = s.socKilde === 'bil' && S.bil && Date.parse(S.bil.aflaest || S.bil.opdateret) === s.socTs;
+  const kilde = fraBil ? '<p class="sub" style="margin:0">Aflæst fra bilen ' + esc(wd(s.socTs) + ' kl. ' + hmf(s.socTs)) + ': ' + S.bil.soc + ' %' +
+    (S.bil.stik && /connected/i.test(S.bil.stik) && !/disconnected/i.test(S.bil.stik) ? ', stik sat i' : '') + '. Justér skyderen, hvis du vil rette tallet.</p>' : '';
   h += '<section class="card"><div class="row"><h2>Batteri nu</h2><output class="num big-out" id="socout">' + es.pct + ' % · ' + kwhNow + ' kWh</output></div>' +
-    '<input type="range" min="0" max="100" step="1" value="' + es.pct + '" data-in="soc" aria-label="Batteriniveau i procent">' + stale +
+    '<input type="range" min="0" max="100" step="1" value="' + es.pct + '" data-in="soc" aria-label="Batteriniveau i procent">' + (stale || kilde) +
     '<div class="row"><span class="sub">Ladegrænse ' + s.maxP + ' %, reserve ' + s.minP + ' %, ' + s.bat + ' kWh</span><a class="link-btn" href="#/uge">Uge og ladetider</a></div></section>';
   if (!P.err && !P.verdict.startsWith('Kan ikke')) {
     const T = D.T.md, idx = []; for (let i = P.startI; i < P.N; i++) idx.push(i);
@@ -568,7 +579,7 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   const t = e.target, s = S.s;
-  if (t.dataset.in === 'soc') { s.soc = Number(t.value); s.socTs = Date.now(); saveSettings(); render(); }
+  if (t.dataset.in === 'soc') { s.soc = Number(t.value); s.socTs = Date.now(); s.socKilde = 'manuel'; saveSettings(); render(); }
   else if (t.dataset.in === 'uge') {
     const u = s.uge[Number(t.dataset.day)], f = t.dataset.f, old = u[f];
     if (/^\d{2}:\d{2}$/.test(t.value)) u[f] = t.value;
