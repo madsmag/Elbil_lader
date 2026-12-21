@@ -69,11 +69,35 @@ async function load() {
 }
 
 /* Bilens egen aflæsning bruges, når den er nyere end det, du selv har indtastet. */
-function brugBil() {
+function brugBil(force) {
   const b = S.bil, s = S.s; if (!b || typeof b.soc !== 'number') return;
   const ts = Date.parse(b.aflaest || b.opdateret); if (!(ts > 0) || ts > Date.now() + 3600e3) return;
-  if (ts > (s.socTs || 0) || s.socKilde === 'start') { s.soc = Math.max(0, Math.min(100, b.soc)); s.socTs = ts; s.socKilde = 'bil'; saveSettings(); }
+  if (force || ts > (s.socTs || 0) || s.socKilde === 'start') { s.soc = Math.max(0, Math.min(100, b.soc)); s.socTs = ts; s.socKilde = 'bil'; saveSettings(); }
 }
+/* "Aflæs nu": starter en lille Action, som henter niveauet fra bilen, og venter på den nye fil. Nøglen ligger kun i denne browser. */
+const REPO = 'madsmag/Elbil_lader';
+async function aflaes() {
+  const tok = store.get('ghtoken', '');
+  if (!tok) { location.hash = '#/indstillinger'; return; }
+  if (S.afl && S.afl.kører) return;
+  const gammel = S.bil && S.bil.opdateret, hd = { Authorization: 'Bearer ' + tok, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+  S.afl = { kører: true, tekst: 'Henter niveauet fra bilen ...' }; render();
+  const slut = (tekst, fejl) => { S.afl = { kører: false, tekst, fejl: !!fejl }; render(); };
+  try {
+    const r = await fetch('https://api.github.com/repos/' + REPO + '/actions/workflows/aflaes.yml/dispatches', { method: 'POST', headers: hd, body: JSON.stringify({ ref: 'main' }) });
+    if (r.status === 401 || r.status === 403 || r.status === 404) return slut('Nøglen virker ikke. Tjek den under Indstillinger.', true);
+    if (r.status !== 204) return slut('GitHub svarede ' + r.status + '. Prøv igen om lidt.', true);
+    for (let k = 0; k < 30; k++) {
+      await new Promise((res) => setTimeout(res, 4000));
+      const c = await fetch('https://api.github.com/repos/' + REPO + '/contents/docs/data/bil.json?ref=main', { headers: Object.assign({}, hd, { Accept: 'application/vnd.github.raw+json' }), cache: 'no-store' });
+      if (!c.ok) continue;
+      const b = await c.json();
+      if (b && b.opdateret && b.opdateret !== gammel) { S.bil = b; brugBil(true); S.afl = null; render(); return; }
+    }
+    slut('Det tog for lang tid. Prøv igen om lidt.', true);
+  } catch (e) { slut('Kunne ikke nå GitHub. Tjek din forbindelse.', true); }
+}
+
 function kendtFlags(a, shiftedT0, N, demo) {
   if (!demo) return a.kendt.slice();
   // Demo: priser for i morgen er kendt efter kl. 13, ellers kun resten af i dag
@@ -288,6 +312,7 @@ function viewLad() {
     (S.bil.stik && /connected/i.test(S.bil.stik) && !/disconnected/i.test(S.bil.stik) ? ', stik sat i' : '') + '. Justér skyderen, hvis du vil rette tallet.</p>' : '';
   h += '<section class="card"><div class="row"><h2>Batteri nu</h2><output class="num big-out" id="socout">' + es.pct + ' % · ' + kwhNow + ' kWh</output></div>' +
     '<input type="range" min="0" max="100" step="1" value="' + es.pct + '" data-in="soc" aria-label="Batteriniveau i procent">' + (stale || kilde) +
+    '<div class="row"><button class="link-btn" data-act="aflaes"' + (S.afl && S.afl.kører ? ' disabled' : '') + '>' + (S.afl && S.afl.kører ? 'Aflæser ...' : 'Aflæs nu fra bilen') + '</button>' + (S.afl ? '<span class="sub" role="status"' + (S.afl.fejl ? ' style="color:var(--c-peak)"' : '') + '>' + esc(S.afl.tekst) + '</span>' : '') + '</div>' +
     '<div class="row"><span class="sub">Ladegrænse ' + s.maxP + ' %, reserve ' + s.minP + ' %, ' + s.bat + ' kWh</span><a class="link-btn" href="#/uge">Uge og ladetider</a></div></section>';
   if (!P.err && !P.verdict.startsWith('Kan ikke')) {
     const T = D.T.md, idx = []; for (let i = P.startI; i < P.N; i++) idx.push(i);
@@ -514,6 +539,15 @@ function viewIndstillinger() {
     '<section class="card"><div class="row"><label for="eff">Ladeeffekt (kW)</label><input id="eff" type="number" inputmode="decimal" min="1" max="50" step="0.1" value="' + s.eff + '" data-in="eff"></div>' +
     '<div class="row"><div><label for="til">Leverandørtillæg (kr/kWh)</label><div class="small label" style="font-weight:400">Ekskl. moms, fra din regning</div></div><input id="til" type="number" inputmode="decimal" min="0" max="5" step="0.01" value="' + s.tillaeg + '" data-in="tillaeg"></div>' +
     sw('moms', 'Priser inkl. moms', '25 % moms lægges oveni') + '</section>' +
+    '<section class="card"><h2>Aflæs nu fra bilen</h2><p class="sub" style="margin:0">Knappen på forsiden henter batteriniveauet fra bilen med det samme. Den bruger en adgangsnøgle til GitHub, som kun gemmes i denne browser.</p>' +
+    (store.get('ghtoken', '') ? '<div class="row"><span class="sub">Nøgle gemt i denne browser</span><button class="link-btn danger" data-act="ghfjern">Fjern nøgle</button></div>'
+      : '<label for="ghtok" class="sub">Indsæt nøgle</label><input id="ghtok" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" data-in="ghtok" placeholder="github_pat_...">') +
+    '<details class="pc-help" style="margin:0"><summary>Sådan laver du nøglen</summary><ul>' +
+    '<li>Åbn github.com, tryk på dit billede, og vælg Settings. Nederst i menuen: Developer settings.</li>' +
+    '<li>Personal access tokens → Fine-grained tokens → Generate new token.</li>' +
+    '<li>Repository access: Only select repositories, og vælg Elbil_lader.</li>' +
+    '<li>Permissions → Repository permissions → Actions: Read and write. Intet andet.</li>' +
+    '<li>Sæt en udløbsdato, tryk Generate token, kopiér nøglen og indsæt den her.</li></ul></details></section>' +
     '<section class="card"><h2>Data</h2><p class="sub" style="margin:0">Prognose genereret ' + esc(cap(F.wd.format(Date.parse(p.genereret)).replace('.', '')) + ' ' + hmf(Date.parse(p.genereret))) + '. Kilder: Energi Data Service og Open-Meteo. Prognosen er et skøn, og kun priserne for i dag og i morgen er endelige.</p>' +
     '<a class="link-btn" href="#/test">Test af prognosen</a><button class="link-btn danger" data-act="nulstil">Slet gemte ladninger (' + S.lad.length + ')</button></section>';
 }
@@ -568,6 +602,8 @@ function act(a, v) {
   else if (a === 'sw') { s[v] = !s[v]; saveSettings(); prep(); }
   else if (a === 'btomr') { S.btArea = v; }
   else if (a === 'nulstil') { S.lad = []; saveLad(); }
+  else if (a === 'aflaes') { aflaes(); return; }
+  else if (a === 'ghfjern') { store.set('ghtoken', ''); }
   else if (a === 'retry') { S.err = null; load(); return; }
   render();
 }
@@ -579,7 +615,8 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   const t = e.target, s = S.s;
-  if (t.dataset.in === 'soc') { s.soc = Number(t.value); s.socTs = Date.now(); s.socKilde = 'manuel'; saveSettings(); render(); }
+  if (t.dataset.in === 'ghtok') { const v = t.value.trim(); if (v) { store.set('ghtoken', v); render(); } }
+  else if (t.dataset.in === 'soc') { s.soc = Number(t.value); s.socTs = Date.now(); s.socKilde = 'manuel'; saveSettings(); render(); }
   else if (t.dataset.in === 'uge') {
     const u = s.uge[Number(t.dataset.day)], f = t.dataset.f, old = u[f];
     if (/^\d{2}:\d{2}$/.test(t.value)) u[f] = t.value;

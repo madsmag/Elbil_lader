@@ -1,0 +1,41 @@
+name: Aflæs bilen nu
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aflaes
+  cancel-in-progress: false
+
+jobs:
+  aflaes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Hent batteriniveau fra bilen
+        run: python skoda_hent.py docs/data
+        env:
+          SKODA_API_KEY: ${{ secrets.SKODA_API_KEY }}
+          SKODA_VIN: ${{ secrets.SKODA_VIN }}
+      - name: Gem aflæsningen
+        run: |
+          git config user.name "elbil-lader-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add docs/data/bil.json
+          if git diff --cached --quiet; then
+            echo "Ingen ændringer"
+          else
+            git commit -m "Aflæs bilen"
+            for i in 1 2 3 4 5; do
+              git pull --rebase -q origin main && git push -q && break
+              sleep 3
+            done
+          fi
