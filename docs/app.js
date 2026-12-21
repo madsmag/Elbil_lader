@@ -308,7 +308,7 @@ function viewLad() {
   const stale = es.shown > 0.05 ? '<p class="sub" style="margin:0">Aflæst for ' + Math.round((now - s.socTs) / H) + ' timer siden, minus ' + nf(es.shown, 1) + ' kWh til ture siden. Justér skyderen, hvis bilen har ladet.</p>'
     : s.socTs && now - s.socTs > 12 * H ? '<p class="warn">Niveauet er ' + Math.round((now - s.socTs) / H) + ' timer gammelt. Opdater det for en rigtig plan.</p>' : '';
   const fraBil = s.socKilde === 'bil' && S.bil && Date.parse(S.bil.aflaest || S.bil.opdateret) === s.socTs;
-  const kilde = fraBil ? '<p class="sub" style="margin:0">Aflæst fra bilen ' + esc(wd(s.socTs) + ' kl. ' + hmf(s.socTs)) + ': ' + S.bil.soc + ' %' +
+  const kilde = fraBil ? '<p class="sub" style="margin:0">Bilens seneste melding ' + esc(wd(s.socTs) + ' kl. ' + hmf(s.socTs)) + ': ' + S.bil.soc + ' %' + (Date.parse(S.bil.opdateret) - s.socTs > 10 * 60e3 ? ' (hentet ' + esc(hmf(Date.parse(S.bil.opdateret))) + ')' : '') +
     (S.bil.stik && /connected/i.test(S.bil.stik) && !/disconnected/i.test(S.bil.stik) ? ', stik sat i' : '') + '. Justér skyderen, hvis du vil rette tallet.</p>' : '';
   h += '<section class="card"><div class="row"><h2>Batteri nu</h2><output class="num big-out" id="socout">' + es.pct + ' % · ' + kwhNow + ' kWh</output></div>' +
     '<input type="range" min="0" max="100" step="1" value="' + es.pct + '" data-in="soc" aria-label="Batteriniveau i procent">' + (stale || kilde) +

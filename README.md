@@ -67,6 +67,7 @@ Versionsnummeret står i `docs/version.js` og øverst under Indstillinger i appe
 - 1.8.0 Interaktiv prisgraf: zoom ind på kendte og beregnede priser (knib, +/−, genveje), flyt, tryk for pris, oversigt og gitterlinjer foran søjlerne.
 - 1.9.0 Batteriniveau hentes automatisk fra bilen via Škodas officielle API (kun batteri, ladestatus og stik gemmes). Nøgle og VIN ligger som GitHub secrets.
 - 1.10.0 Knappen "Aflæs nu fra bilen" på forsiden henter batteriniveauet med det samme. Kræver en GitHub-nøgle (kun Actions) gemt i browseren.
+- 1.10.1 Viser både bilens seneste meldingstid og hvornår tallet blev hentet.
 - 1.6.0 Kroner-test og kommandolinjen bruger model 2. Versionsnummer i appen.
 - 1.5.0 Prognosemodel 2 (niveau efter kendte priser, vejr i nabolande, helligdage, to modeller midlet).
 - 1.4.0 Test af prognosen i appen.
