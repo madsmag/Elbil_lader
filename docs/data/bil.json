@@ -1,11 +1,11 @@
 {
- "opdateret": "2026-12-22T23:07:49Z",
- "aflaest": "2026-12-22T23:06:06Z",
- "soc": 13,
- "raekkevidde_km": 37,
- "ladestatus": "CHARGING",
- "stik": "CONNECTED",
- "effekt_kw": 9.5,
+ "opdateret": "2026-12-23T11:40:19Z",
+ "aflaest": "2026-12-23T11:38:29Z",
+ "soc": 80,
+ "raekkevidde_km": 336,
+ "ladestatus": "CONNECT_CABLE",
+ "stik": "DISCONNECTED",
+ "effekt_kw": 0.0,
  "maal_soc": 80,
  "noegle_udloeber": "2027-06-19T06:37:37.396Z"
 }
