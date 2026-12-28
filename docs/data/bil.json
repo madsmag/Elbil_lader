@@ -1,10 +1,10 @@
 {
- "opdateret": "2026-12-28T13:11:48Z",
- "aflaest": "2026-12-28T11:54:23Z",
- "soc": 31,
- "raekkevidde_km": 114,
- "ladestatus": "CONNECT_CABLE",
- "stik": "DISCONNECTED",
+ "opdateret": "2026-12-28T22:36:53Z",
+ "aflaest": "2026-12-28T17:56:13Z",
+ "soc": 33,
+ "raekkevidde_km": 122,
+ "ladestatus": "CHARGING_INTERRUPTED",
+ "stik": "CONNECTED",
  "effekt_kw": 0.0,
  "maal_soc": 80,
  "noegle_udloeber": "2027-06-19T06:37:37.396Z"
